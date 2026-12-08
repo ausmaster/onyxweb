@@ -585,50 +585,41 @@ class _EgressWatch:
     """What the egress proxy did to a navigation since this watch was taken.
 
     The proxy answers a plain-HTTP request it refuses, or has no place for, with a marked page
-    of its own. An origin can send the same marker. So a page counts as the proxy's only when
-    the proxy says it gave that answer for the page's own host in this time.
-
-    An HTTPS navigation the proxy stops comes back only as a tunnel failure. A host that is
-    down gives the same failure, and the browser does not say which host of a redirect failed.
-    So it is the proxy being full only when the proxy turned away the URL's own host. It is a
-    refusal when the proxy refused that host. It is also one when the proxy refused something
-    in this time and turned nothing away. A full proxy fails a tunnel the same way.
+    of its own. An origin can send the same marker. An HTTPS navigation the proxy stops comes
+    back only as a tunnel failure. A host that is down gives the same failure, and the browser
+    does not say which host of a redirect failed. So a fetch is named for a verdict only on the
+    proxy's own record. The record is of that verdict, given to the fetch's host and port in
+    this time.
     """
 
     _proxy: EgressProxy | None
-    _refusals: int
-    _turned_away: int
     _since: float
 
     def __init__(self, proxy: EgressProxy | None) -> None:
         self._proxy = proxy
-        self._refusals = proxy.refusals if proxy is not None else 0
-        self._turned_away = proxy.turned_away if proxy is not None else 0
         self._since = monotonic()
 
-    def _page(self, marker: Marker, page: RenderResult) -> bool:
-        """Tell whether `page` is the proxy's own answer `marker`, by the proxy's account too."""
-        return (
-            self._proxy is not None
-            and page.headers.get(REFUSED_HEADER) == marker
-            and self._proxy.answered(marker, page.final_url, self._since)
-        )
+    def gave(self, marker: Marker, url: str, item: object) -> bool:
+        """Tell whether the proxy gave `marker` to the navigation behind `item`.
 
-    def _closed_to(self, item: object) -> EgressProxy | None:
-        """Return the proxy when `item` is a tunnel it would not open, whatever its reason."""
-        if isinstance(item, onyxweb.OnyxwebError) and "ERR_TUNNEL_CONNECTION_FAILED" in str(item):
-            return self._proxy
-        return None
-
-    def refused(self, url: str, item: object) -> bool:
-        """Whether the proxy refused the navigation behind `item`, a result or an error."""
+        Args:
+            marker: ``refused`` (a private address) or ``full`` (no place).
+            url: The URL that was fetched.
+            item: What the fetch came back as, a result or an error.
+        """
+        if (proxy := self._proxy) is None:
+            return False
         if isinstance(item, FetchResult):
             item = item.html
         if isinstance(item, RenderResult):
-            return self._page("refused", item)
-        return (proxy := self._closed_to(item)) is not None and (
-            proxy.answered("refused", url, self._since)
-            or (proxy.refusals > self._refusals and proxy.turned_away == self._turned_away)
+            # The proxy's own page comes back from the address it answered for.
+            return item.headers.get(REFUSED_HEADER) == marker and proxy.answered(
+                marker, item.final_url, self._since
+            )
+        return (
+            isinstance(item, onyxweb.OnyxwebError)
+            and "ERR_TUNNEL_CONNECTION_FAILED" in str(item)
+            and proxy.answered(marker, url, self._since)
         )
 
     @staticmethod
@@ -637,16 +628,6 @@ class _EgressWatch:
         return RefusedUrl(
             f"fetching {_where(url)} led the browser to a private or internal address; "
             "only public addresses are fetched."
-        )
-
-    def full(self, url: str, item: object) -> bool:
-        """Tell whether the proxy had no place for the navigation behind `item`."""
-        if isinstance(item, FetchResult):
-            item = item.html
-        if isinstance(item, RenderResult):
-            return self._page("full", item)
-        return (proxy := self._closed_to(item)) is not None and proxy.answered(
-            "full", url, self._since
         )
 
     @staticmethod
@@ -1104,9 +1085,9 @@ class ServerCore:
             results: list[RenderResult | Exception] = []
             for url, refusal in zip(urls, verdicts, strict=True):
                 item = refusal if refusal is not None else next(pending)
-                if watch.full(url, item):
+                if watch.gave("full", url, item):
                     item = watch.fullness(url)
-                results.append(watch.refusal(url) if watch.refused(url, item) else item)
+                results.append(watch.refusal(url) if watch.gave("refused", url, item) else item)
             if views is None:
                 return call.done(results)
             return call.done(await to_thread(_select_each, results, views))
@@ -1164,8 +1145,8 @@ class ServerCore:
         retried, since a fetch is idempotent but a timeout would only repeat. `retry=False` is for
         a session fetch, whose tab cannot come back: a replacement tab has none of the state the
         session was holding, so a retry could answer a page that looks right and is not.
-        A navigation the egress proxy refused (a redirect, or a start URL on a private address)
-        is `RefusedUrl`. One it had no place for is `EgressFull`.
+        A navigation the egress proxy refused is `RefusedUrl`: a start URL on a private address,
+        or a plain-http redirect to one. One it had no place for is `EgressFull`.
         """
         await to_thread(self._guard, url)
         watch = _EgressWatch(self._egress)
@@ -1179,14 +1160,14 @@ class ServerCore:
                 self._retries += 1
                 result = await do(await self._pool.get(options.engine))
         except onyxweb.OnyxwebError as err:
-            if watch.full(url, err):
+            if watch.gave("full", url, err):
                 raise watch.fullness(url) from err
-            if watch.refused(url, err):
+            if watch.gave("refused", url, err):
                 raise watch.refusal(url) from err
             raise
-        if watch.full(url, result):
+        if watch.gave("full", url, result):
             raise watch.fullness(url)
-        if watch.refused(url, result):
+        if watch.gave("refused", url, result):
             raise watch.refusal(url)
         return result
 

@@ -255,10 +255,13 @@ VERDICTS: Final[dict[str, Verdict]] = {
         "page", marked="refused", meanwhile="refused"
     ),
     # --- nor is a fetch named for what the proxy did to another one -----------------------------
-    # A host that is down fails its tunnel the way a full proxy does. Only the proxy's own
-    # account of this fetch's host tells them apart.
+    # A host that is down fails its tunnel the way a tunnel the proxy stops does. Only the
+    # proxy's own account of this fetch's host tells them apart.
     "a_host_that_is_down_while_another_target_is_turned_away": Verdict(
         "tunnel", start="down", meanwhile="full"
+    ),
+    "a_host_that_is_down_while_another_target_is_refused": Verdict(
+        "tunnel", start="down", meanwhile="refused"
     ),
     # --- a redirect to a target the proxy has no place for --------------------------------------
     # Over http the proxy's own page comes back from the address it answered for, so it is named.
@@ -1429,8 +1432,8 @@ class Attack:
     page: str  # html; `{secret}` is the internal origin
     start: str = "/page"  # where the fetch starts: a path on the public origin, or a full URL
     refused: bool = False  # the fetch itself must raise `Refused("refused_url")`
-    probes: bool = False  # the page itself aims at the private host, and still loads
-    down: bool = False  # the target is public but nothing listens: a browser error, not a refusal
+    probes: bool = False  # the browser aims at the private host, and the fetch is not refused
+    down: bool = False  # the fetch fails as the browser's own error, and is not named a refusal
     wait_ms: int = 0
     shows: tuple[str, ...] = ()  # fragments the fetched page must carry
     extra: dict[str, str] = field(default_factory=dict)  # more public paths: path -> html
@@ -1463,6 +1466,11 @@ ATTACKS: dict[str, Attack] = {
     "an_https_url_on_a_private_host_is_refused": Attack(
         "", start="https://127.0.0.2:{secret_port}/", refused=True
     ),
+    # Over https the browser reports a failed tunnel, and not which host it was for. The proxy
+    # refused the address all the same, so the row checks that too.
+    "a_redirect_over_https_to_a_private_host_is_the_browser_s_error": Attack(
+        "", start="/go_tls", down=True, probes=True
+    ),
     "a_page_s_webrtc_cannot_reach_a_private_host": Attack(
         _WEBRTC, wait_ms=2500, shows=("PUBLIC_OK", "ICE_STARTED"), udp=True
     ),
@@ -1486,6 +1494,9 @@ async def test_a_browser_cannot_reach_a_private_host_through_the_core(
     httpserver.expect_request("/pic.png").respond_with_data(b"", content_type="image/png")
     httpserver.expect_request("/go").respond_with_data(
         "", status=302, headers={"Location": f"{origin}/secret"}
+    )
+    httpserver.expect_request("/go_tls").respond_with_data(
+        "", status=302, headers={"Location": f"https://127.0.0.2:{secret.port}/secret"}
     )
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

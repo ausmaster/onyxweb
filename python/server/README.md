@@ -70,7 +70,15 @@ Both front-ends share one core, so they refuse the same things. `ONYXWEB_SERVER_
 
 A caller may set only `engine`, `wait_ms`, `timeout_ms`, `wait_until`, extra headers, `block_urls` and `bypass_anti_bot`, each within a ceiling, and choose what comes back with `select`. A Chrome that dies mid-call is replaced and the call retried once.
 
-The browser reaches the network through a proxy the server runs on 127.0.0.1. It resolves every host itself, refuses the request unless every answer is a public address, and connects to the address it checked. So a redirect, a rebinding host, or a page's own script cannot reach a private, loopback or link-local address. A proxy carries only TCP, so the browser is also told to send no UDP it cannot proxy: a page's WebRTC cannot go around the proxy either. A full Chrome opens one connection to `www.google.com` per tab when it starts. The proxy allows it, since the address is public. A refused navigation is refused like a private URL: a 400 over HTTP, a tool error over MCP. A screenshot of a refused plain-HTTP page shows the proxy's refusal text, because an image carries no status. The proxy adds no authentication of its own: it listens on loopback only, and it can reach only public addresses.
+The browser reaches the network through a proxy the server runs on 127.0.0.1. It resolves every host itself, refuses the request unless every answer is a public address, and connects to the address it checked. So a redirect, a rebinding host, or a page's own script cannot reach a private, loopback or link-local address. The proxy adds no authentication of its own: it listens on loopback only, and it can reach only public addresses.
+
+A proxy carries only TCP, so the browser is also told to send no UDP it cannot proxy. A page's WebRTC cannot go around the proxy either.
+
+A full Chrome opens one connection to `www.google.com` per tab when it starts. The proxy allows it, since the address is public.
+
+A fetch the proxy refuses fails as `refused_url`, like a private URL: a 400 over HTTP, a tool error over MCP. The server gives that name only on the proxy's own record of refusing the fetch's address. That address is the host and port of its URL, or where a plain-http redirect led. A redirect over https to a private address fails as `cdp`, a 502. The browser reports a failed tunnel there, and not which host it was for. The address is not reached either way.
+
+A screenshot of a refused plain-HTTP page shows the proxy's refusal text, because an image carries no status.
 
 The proxy marks its own answers with an `X-Onyxweb-Egress` header. An origin can send that header on a page of its own, so the server never goes by the header alone. It asks the proxy whether it gave that answer for that host. A page that only carries the marker comes back as the page it is.
 
@@ -87,7 +95,6 @@ A full proxy stops these fetches without naming them `egress_full`. The counters
 |---|---|---|
 | `timeout_ms` under 10 s | `navigation_timeout` | Its own time runs out while its connection still waits. |
 | An https redirect to a host or port that is turned away | `cdp`, a 502 | The browser reports a failed tunnel, and not which host it was for. |
-| An https redirect to a private address, while the proxy turns connections away | `cdp`, a 502 | It is the same failed tunnel. The address is not reached either way. |
 | An https host whose name the browser spells differently (a name with `ß`) | `cdp`, a 502 | The comparison follows older rules for international names. |
 
 Know these limits too:

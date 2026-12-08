@@ -4,7 +4,16 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** A redirect over https to a private address fails as `cdp` (a 502), where 0.1.3
+  named it `refused_url` (a 400). The browser reports a failed tunnel there, and not which host
+  it was for. The address is not reached either way. A private start URL, and a plain-http
+  redirect to a private address, are `refused_url` as before.
+
 ### Fixed
+- A fetch is named `refused_url` only on the proxy's own record of refusing that fetch's
+  address. In 0.1.3 a fetch whose https host was down was named `refused_url` when the proxy
+  refused another address meanwhile. Another page's blocked request was enough.
 - A full egress proxy no longer leaves a connection waiting without limit, which a busy server
   showed as `navigation_timeout` on fast pages. A connection that finds no place free closes
   the tunnel silent longest, and the freed place goes to the connection that has waited longest.
