@@ -2,6 +2,38 @@
 
 All notable changes to onyxweb-server. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+- The egress proxy no longer leaves a connection waiting without limit when every place is held,
+  which a busy server showed as `navigation_timeout` on pages that answer in a second. The proxy
+  serves 256 connections at once, and a browser keeps the connections of pages it has left, so
+  the places filled with tunnels that carried nothing and every new connection waited for one,
+  with no limit and no trace. A connection that finds no place free now closes the tunnel that
+  has been silent longest and takes its place. A tunnel silent for less than 30 s is never
+  closed: the proxy cannot tell one that waits on a slow answer from an idle one, and a fetch
+  waits 30 s for its page by default.
+- The wait for a place is bounded. When no tunnel may be closed, a connection waits 10 s at most
+  and is then answered `503` marked `X-Onyxweb-Egress: full`, with a warning in the log
+  (`egress full: turned away host:port`). A page's own request that is turned away fails by
+  itself, and the page loads without it.
+- `EgressProxy.aclose()` ends every connection, and leaves no socket open behind a peer that is
+  not reading. Before, a connection accepted as it was called was served on after the close,
+  and on Python 3.11 so was one whose request arrived at that moment, with `aclose()` not
+  returning while it was served. One connection stays beyond it, by asyncio's doing: one that
+  asyncio has accepted but not yet handed to the proxy is dropped without a handler, and its
+  socket stays open until it is garbage collected.
+
+### Added
+- `egress_full`: what a fetch fails as when its own connection was turned away by a full proxy.
+  It is a 503 over HTTP, the failure in the URL's place in a batch, and a tool error over MCP;
+  before, it could only have shown as the page timing out. The proxy's own `503` page is never
+  handed back as the origin's answer.
+- `/health` shows what the proxy's places are doing: `egress_places`, `egress_held`,
+  `egress_waiting`, `egress_evictions` (tunnels closed to make room) and `egress_turned_away`.
+- `EgressProxy(places=, evict_floor_s=, place_wait_s=)` set the three numbers above for a proxy
+  of your own, and `held`, `waiting`, `evictions` and `turned_away` read them back.
+
 ## [0.1.3] - 2026-11-24
 
 ### Changed

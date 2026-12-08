@@ -82,6 +82,12 @@ class RefusedSession(Refused):
     code = "refused_session"
 
 
+class EgressFull(Refused):
+    """The egress proxy had no place for the fetch's own connection, and none it could free."""
+
+    code = "egress_full"
+
+
 # CoreConfig field -> (environment variable, smallest allowed value).
 _LIMITS: Final = {
     "max_pages": ("ONYXWEB_SERVER_MAX_PAGES", 1),
@@ -576,16 +582,18 @@ class ClientPool:
 
 
 class _EgressWatch:
-    """Whether the egress proxy refused a navigation since this watch was taken.
+    """What the egress proxy did to a navigation since this watch was taken.
 
     A refused plain-HTTP navigation comes back as the proxy's own marked 403; a refused HTTPS
     one only as a tunnel failure, which any broken connection also gives, so that counts only
-    when the proxy has refused something in the meantime.
+    when the proxy has refused something in the meantime. A proxy with no place answers the
+    same two ways, and is told apart by `full`.
     """
 
     def __init__(self, proxy: EgressProxy | None) -> None:
         self._proxy = proxy
         self._before = proxy.refusals if proxy is not None else 0
+        self._since = monotonic()
 
     def refused(self, item: object) -> bool:
         """Whether the proxy refused the navigation behind `item`, a result or an error."""
@@ -606,6 +614,39 @@ class _EgressWatch:
         return RefusedUrl(
             f"fetching {_where(url)} led the browser to a private or internal address; "
             "only public addresses are fetched."
+        )
+
+    def full(self, url: str, item: object) -> bool:
+        """Whether the proxy had no place for the navigation behind `item`, a result or an error.
+
+        A plain-HTTP navigation comes back as the proxy's own marked 503. An HTTPS one comes back
+        as a tunnel failure, as a refusal or a host that is down does, so it counts only when the
+        proxy turned away a connection to this URL's own host since the watch was taken.
+        """
+        if isinstance(item, FetchResult):
+            item = item.html
+        if isinstance(item, RenderResult):
+            return item.headers.get(REFUSED_HEADER) == "full"
+        if (
+            not isinstance(item, onyxweb.OnyxwebError)
+            or self._proxy is None
+            or "ERR_TUNNEL_CONNECTION_FAILED" not in str(item)
+        ):
+            return False
+        try:
+            parts = urlsplit(url)
+            port = parts.port or (80 if parts.scheme == "http" else 443)
+        except ValueError:
+            return False
+        return self._proxy.full_for(parts.hostname or "", port, self._since)
+
+    @staticmethod
+    def fullness(url: str) -> EgressFull:
+        """The failure to raise for a navigation the proxy had no place for."""
+        return EgressFull(
+            f"the egress proxy had no place for {_where(url)}: every connection it serves was "
+            "held, and none had been silent long enough to close. Fetch fewer pages at once, "
+            "or try again."
         )
 
 
@@ -1046,6 +1087,8 @@ class ServerCore:
             results: list[RenderResult | Exception] = []
             for url, refusal in zip(urls, verdicts, strict=True):
                 item = refusal if refusal is not None else next(pending)
+                if watch.full(url, item):
+                    item = watch.fullness(url)
                 results.append(watch.refusal(url) if watch.refused(item) else item)
             if views is None:
                 return call.done(results)
@@ -1105,7 +1148,7 @@ class ServerCore:
         a session fetch, whose tab cannot come back: a replacement tab has none of the state the
         session was holding, so a retry could answer a page that looks right and is not.
         A navigation the egress proxy refused (a redirect, or a start URL on a private address)
-        is `RefusedUrl`.
+        is `RefusedUrl`, and one it had no place for is `EgressFull`.
         """
         await to_thread(self._guard, url)
         watch = _EgressWatch(self._egress)
@@ -1119,9 +1162,13 @@ class ServerCore:
                 self._retries += 1
                 result = await do(await self._pool.get(options.engine))
         except onyxweb.OnyxwebError as err:
+            if watch.full(url, err):
+                raise watch.fullness(url) from err
             if watch.refused(err):
                 raise watch.refusal(url) from err
             raise
+        if watch.full(url, result):
+            raise watch.fullness(url)
         if watch.refused(result):
             raise watch.refusal(url)
         return result
@@ -1179,7 +1226,8 @@ class ServerCore:
         return self._pool.health()
 
     def stats(self) -> dict[str, Any]:
-        """Counters since the server started, and what the store holds now."""
+        """Counters since the server started, and what the store and the egress proxy hold now."""
+        egress = self._egress
         return {
             "requests": self._requests,
             "failures": dict(self._failures),
@@ -1187,7 +1235,12 @@ class ServerCore:
             "restarts": self._pool.restarts,
             "held_pages": len(self._store),
             "held_bytes": self._store.held_bytes,
-            "egress_refusals": self._egress.refusals if self._egress is not None else 0,
+            "egress_refusals": egress.refusals if egress is not None else 0,
+            "egress_places": egress.places if egress is not None else 0,
+            "egress_held": egress.held if egress is not None else 0,
+            "egress_waiting": egress.waiting if egress is not None else 0,
+            "egress_evictions": egress.evictions if egress is not None else 0,
+            "egress_turned_away": egress.turned_away if egress is not None else 0,
             "sessions": self.session_count(),
             "max_sessions": self._config.max_sessions,
         }

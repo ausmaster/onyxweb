@@ -76,6 +76,18 @@ CDP_FAILED.kind = "cdp"  # the browser tags its errors; the core counts failures
 REFUSED_BY_ORIGIN = OnyxwebError("boom")
 REFUSED_BY_ORIGIN.kind = "http_status"  # the origin answered; the browser did not fail
 REFUSED_BY_ORIGIN.status_code = 429
+# What a plain-http navigation comes back as when the egress proxy had no place for it: the
+# proxy's own 503, marked. A real Chrome is driven into this in C18; here the core is handed it.
+PROXY_FULL = RenderResult(
+    "<html><body>the egress proxy is full</body></html>",
+    final_url=PUBLIC,
+    status_code=503,
+    headers=ResponseHeaders(
+        [("X-Onyxweb-Egress", "full")],
+        "X-Onyxweb-Egress: full",
+        Hashes(md5="m", mmh3=7, sha256="s"),
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -87,7 +99,8 @@ class Call:
     options: dict[str, Any] = field(default_factory=dict)  # FetchOptions
     shot: dict[str, Any] = field(default_factory=dict)  # ShotOptions
     config: dict[str, Any] = field(default_factory=dict)  # CoreConfig overrides
-    pages: dict[str, str] = field(default_factory=dict)  # canned html by URL
+    # Canned pages by URL: html, or a whole page when its headers or status matter.
+    pages: dict[str, str | RenderResult] = field(default_factory=dict)
     select: tuple[str, ...] | None = None  # views to answer with, for fetch and batch
     dies: int = 0  # Chrome deaths as clients start serving, across the whole call
     error: BaseException | None = None  # every browser call fails with this
@@ -413,6 +426,24 @@ CALLS: dict[str, Call] = {
     # reads as a broken browser in the stats.
     "an_origin_refusal_is_counted_as_http_status": Call(
         error=REFUSED_BY_ORIGIN, expect="OnyxwebError", counted=("http_status",)
+    ),
+    # --- the egress proxy's own answer is never handed back as the origin's ---------------------
+    # A proxy with no place answers 503 itself. The caller is told so, not given that page.
+    **{
+        f"a_{op}_the_proxy_had_no_place_for_fails_as_that": Call(
+            op,
+            pages={PUBLIC: PROXY_FULL},
+            expect="egress_full",
+            says=("egress proxy had no place for 93.184.216.34/", "Fetch fewer pages at once"),
+            log=(op, "egress_full"),
+        )
+        for op in ("fetch", "fetch_all")
+    },
+    "a_batch_carries_it_in_the_url_s_place": Call(
+        "batch",
+        urls=(PUBLIC + "a", PUBLIC),
+        pages={PUBLIC: PROXY_FULL},
+        items=("page", "egress_full"),
     ),
     # --- the log: one line, its operation, engine and outcome, and never a secret --------------
     "a_good_fetch_is_logged": Call(

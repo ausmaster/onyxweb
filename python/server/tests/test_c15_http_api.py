@@ -33,7 +33,14 @@ from onyxweb import (
     RenderResult,
 )
 from onyxweb.testing import FakeClientFactory
-from onyxweb_server.core import ALWAYS, PAGE_KEY, PAGE_VERSION, CoreConfig, ServerCore
+from onyxweb_server.core import (
+    ALWAYS,
+    PAGE_KEY,
+    PAGE_VERSION,
+    CoreConfig,
+    EgressFull,
+    ServerCore,
+)
 from onyxweb_server.http import STATUS, build_app
 from zstandard import ZstdDecompressor
 
@@ -437,6 +444,8 @@ FAILURES: dict[str, tuple[BaseException, int, str]] = {
     "chrome_not_found": (_failure("chrome_not_found"), 503, "chrome_not_found"),
     # A launch error carries no kind (there is no URL to attach one to), and still maps.
     "launch_failed": (_failure(None), 503, "launch_failed"),
+    # The core's own: its egress proxy had no place. The server's state, not a bad request.
+    "egress_full": (EgressFull("boom"), 503, "egress_full"),
 }
 
 
@@ -565,6 +574,15 @@ def test_health_reports_each_built_engine_and_the_counters() -> None:
         first = client.get("/health").json()
         assert (first["status"], first["engines"]) == ("ok", {})
         assert first["stats"]["requests"] == 0
+        # What the egress proxy holds and did; a core given its own browser has no proxy.
+        assert {k: v for k, v in first["stats"].items() if k.startswith("egress_")} == {
+            "egress_refusals": 0,
+            "egress_places": 0,
+            "egress_held": 0,
+            "egress_waiting": 0,
+            "egress_evictions": 0,
+            "egress_turned_away": 0,
+        }
         _post(client, OK)
         _post(client, {"url": "http://127.0.0.1/"})  # refused by the guard
         second = client.get("/health").json()

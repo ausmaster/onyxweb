@@ -18,7 +18,7 @@ onyxweb-server http --port 8000              # binds 127.0.0.1
 | `POST /fetch_all` | `{"snapshot": {...}, "image": "<base64>", "format": "png"}`: the page and its image from one visit |
 | `POST /batch` | NDJSON in the order given, one line per URL: `{"url", "snapshot"}`, `{"url", "page"}` with `select`, or `{"url", "error"}` for a URL that failed. With `session`, its URLs run in turn on that one tab |
 | `POST /session/close` | `{"session": "<id>"}` → `{"closed": true}`, or `{"closed": false}` when no such session was open. Gives the tab back; see [Sessions](#sessions) |
-| `GET /health` | `{"status": "ok", "engines": {"full": true}, "stats": {...}}`: each engine built so far and whether its Chrome is alive, plus counters (requests, failures by kind, retries, restarts, pages held, egress refusals) |
+| `GET /health` | `{"status": "ok", "engines": {"full": true}, "stats": {...}}`: each engine built so far and whether its Chrome is alive, plus counters (requests, failures by kind, retries, restarts, pages held, egress refusals) and what the egress proxy's places are doing (`egress_places`, `egress_held`, `egress_waiting`, `egress_evictions`, `egress_turned_away`) |
 
 Every body is a JSON object sent with `Content-Type: application/json`. A route accepts the fields below and refuses any other by name:
 
@@ -42,7 +42,7 @@ A failure is `{"error": {"kind": ..., "message": ..., "url": ...}}` with a statu
 | 413 | `too_large` |
 | 422 | `invalid_request` (a body that is not a JSON object, or a missing or unknown field) |
 | 502 | `http_status` (the origin's own code in `error.status`), `dns_failure`, `connection_refused`, `tls_failure`, `redirect_loop`, `cdp`, `io` |
-| 503 | `chrome_exited`, `queue_timeout`, `launch_failed`, `chrome_not_found` |
+| 503 | `chrome_exited`, `queue_timeout`, `launch_failed`, `chrome_not_found`, `egress_full` (the egress proxy had no place for the fetch; see [Limits and egress](#limits-and-egress)) |
 | 504 | `navigation_timeout`, `timeout` |
 | 500 | `internal`, and any kind not listed |
 
@@ -71,6 +71,18 @@ Both front-ends share one core, so they refuse the same things. `ONYXWEB_SERVER_
 A caller may set only `engine`, `wait_ms`, `timeout_ms`, `wait_until`, extra headers, `block_urls` and `bypass_anti_bot`, each within a ceiling, and choose what comes back with `select`. A Chrome that dies mid-call is replaced and the call retried once.
 
 The browser reaches the network through a proxy the server runs on 127.0.0.1. It resolves every host itself, refuses the request unless every answer is a public address, and connects to the address it checked. So a redirect, a rebinding host, or a page's own script cannot reach a private, loopback or link-local address. A proxy carries only TCP, so the browser is also told to send no UDP it cannot proxy: a page's WebRTC cannot go around the proxy either. A full Chrome opens one connection to `www.google.com` per tab when it starts. The proxy allows it, since the address is public. A refused navigation is refused like a private URL: a 400 over HTTP, a tool error over MCP. A screenshot of a refused plain-HTTP page shows the proxy's refusal text, because an image carries no status. The proxy adds no authentication of its own: it listens on loopback only, and it can reach only public addresses.
+
+The proxy serves 256 connections at once, and a browser keeps the connections of pages it has left, for reuse. On a busy server those places fill with tunnels that carry nothing. What the proxy does then:
+
+- **It makes room.** A connection that finds no place free closes the tunnel that has been silent longest and takes its place.
+- **It never closes a tunnel silent for less than 30 s.** The proxy cannot tell a tunnel that waits on a slow answer from an idle one, and a fetch waits 30 s for its page by default.
+- **It says when it cannot.** A connection waits up to 10 s for a place. Then it is turned away, and a fetch whose own connection that was fails as `egress_full`: a 503 over HTTP, a tool error over MCP. That fetch is never left to time out as if the page were slow.
+- **It counts.** `/health` shows `egress_places`, how many are held (`egress_held`), connections waiting for one (`egress_waiting`), tunnels closed to make room (`egress_evictions`) and connections turned away (`egress_turned_away`).
+
+Two limits to know:
+
+- **A page's own request can be turned away too.** The page then loads without that image, script or data, and the fetch succeeds. Only `egress_turned_away` and the log (`egress full: turned away host:port`) show it.
+- **256 places are what 4 tabs can fill.** A full-engine tab holds up to 64 connections of its own, and a shell tab 32 (measured on Chrome 148). With more tabs than that fetching without pause, tunnels younger than 30 s hold every place. Each new connection then waits, up to 10 s, so pages slow down, and a page that waits several times can run out of its own time and fail as `navigation_timeout` with nothing turned away. `egress_waiting` above zero and `egress_turned_away` rising are the signs: fetch fewer at once.
 
 ## Sessions
 

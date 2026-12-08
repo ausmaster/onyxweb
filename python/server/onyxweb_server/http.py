@@ -48,6 +48,7 @@ except ImportError as ie:
 from onyxweb import OnyxwebError, RenderResult
 
 from onyxweb_server.core import (
+    EgressFull,
     FetchOptions,
     Refused,
     RefusedSession,
@@ -162,9 +163,10 @@ def _problem(failure: BaseException) -> tuple[int, str]:
     """The status and kind a failure is answered with, in a response or in a batch's line."""
     if isinstance(failure, TooLarge):
         return 413, "too_large"
-    if isinstance(failure, RefusedSession):
-        # The server cannot open another session now; closing one, or waiting out the idle TTL,
-        # is the caller's way in, so this is not a malformed request.
+    if isinstance(failure, RefusedSession | EgressFull):
+        # The server cannot do this now: every session, or every place in the egress proxy, is
+        # taken. Closing a session, or fetching less at once, is the caller's way in, so this
+        # is not a malformed request.
         return 503, failure.code
     if isinstance(failure, Refused):
         return 400, "invalid_request"
