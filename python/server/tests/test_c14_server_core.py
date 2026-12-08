@@ -79,7 +79,7 @@ REFUSED_BY_ORIGIN.status_code = 429
 
 
 def _marked(marker: str, status: int, url: str = PUBLIC) -> RenderResult:
-    """A page whose origin sent the egress proxy's own marker, as any origin can."""
+    """Build a page whose origin sent the egress proxy's own marker, as any origin can."""
     return RenderResult(
         f"<html><body>the origin's own page, marked {marker}</body></html>",
         final_url=url,

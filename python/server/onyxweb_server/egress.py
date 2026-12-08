@@ -11,36 +11,52 @@ answered ``200`` and then relayed as bytes (TLS runs end to end through it). A p
 connection carries that one request and no later one can reach another host, and relayed.
 A target that resolves to any non-public address is refused with a ``403`` marked
 ``X-Onyxweb-Egress: refused``, before a socket to it is opened.
-
-It serves `MAX_CONNECTIONS` connections at once, and a browser keeps the connections of pages it
-has left, so those places fill with tunnels that carry nothing. A connection that finds none free
-closes the tunnel that has been silent longest, once that is past the floor (`EVICT_FLOOR_S`,
-or more when its owner raises it), and the place that frees goes to the connection that has
-waited longest. When no tunnel has been silent that long a connection waits `PLACE_WAIT_S` at
-most and is then answered ``503`` marked ``X-Onyxweb-Egress: full``: a full proxy says so, in
-bounded time.
-
-A marker is a claim any origin can copy onto a page of its own, so the proxy also remembers which
-target it refused or turned away: `EgressProxy.answered` is its own account of what it did.
 """
 
 from __future__ import annotations
 
-import asyncio
 import socket
+from asyncio import (
+    FIRST_COMPLETED,
+    CancelledError,
+    Future,
+    IncompleteReadError,
+    LimitOverrunError,
+    Server,
+    StreamReader,
+    StreamWriter,
+    Task,
+    WriteTransport,
+    create_task,
+    current_task,
+    gather,
+    get_running_loop,
+    open_connection,
+    sleep,
+    start_server,
+    timeout,
+    to_thread,
+    wait,
+)
 from collections import deque
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
+from http import HTTPStatus
 from ipaddress import IPv4Address, IPv6Address, ip_address
 from logging import getLogger
+from operator import attrgetter
 from time import monotonic
-from typing import Final
+from typing import Final, Literal
 from urllib.parse import urlsplit
 from weakref import WeakSet
 
 log = getLogger("onyxweb_server")
 
 Address = IPv4Address | IPv6Address
-Streams = tuple[asyncio.StreamReader, asyncio.StreamWriter]
+Streams = tuple[StreamReader, StreamWriter]
+Marker = Literal["refused", "full"]  # the proxy's verdicts, as `REFUSED_HEADER` carries them
+Answer = tuple[Marker, str, int]  # a verdict, and the host and port it was given for
+Waiter = Future[None]  # a connection waiting for a place: done once it is handed one
 
 REFUSED_HEADER: Final = "X-Onyxweb-Egress"
 MAX_HEAD: Final = 16 * 1024  # bytes of request line and headers
@@ -48,16 +64,15 @@ HEAD_TIMEOUT_S: Final = 10  # to receive that head
 CONNECT_TIMEOUT_S: Final = 10  # to open the outbound connection
 GRACE_S: Final = 5  # the other direction of a relay may drain this long after one ends
 CHUNK: Final = 64 * 1024
-MAX_CONNECTIONS: Final = 256  # places: connections served at once, each two sockets here
-# A tunnel silent for less than this is never closed to make room. The proxy cannot tell a tunnel
-# waiting on a slow answer from one a browser keeps for reuse, since neither carries anything, so
-# silence is all it can go by. A fetch waits 30 s for its page unless told otherwise: a tunnel
-# silent that long holds no answer such a fetch still waits for. Whoever lets a fetch wait longer
-# raises the proxy's floor to match (`EgressProxy.evict_floor_s`), as the server's core does.
-EVICT_FLOOR_S: Final = 30
-# Longest a connection waits for a place when no tunnel may be closed. Well short of a fetch's
-# 30 s, so the fetch fails as the proxy being full, not as its page timing out.
-PLACE_WAIT_S: Final = 10
+MAX_CONNECTIONS: Final = 256  # places: connections served at once, each 2 sockets here
+# A tunnel silent for less than this is never closed to make room. A tunnel waiting on a slow
+# answer and one a browser keeps for reuse both carry nothing, so silence is all the proxy sees.
+# A fetch waits 30 s for its page by default, so a tunnel silent that long holds no answer.
+# Whoever lets a fetch wait longer raises `EgressProxy.evict_floor_s` to match, as the core does.
+EVICT_FLOOR_S: Final = 30  # seconds
+# Longest a connection waits for a place when no tunnel may be closed. It is shorter than a
+# fetch's 30 s, so the fetch fails as the proxy being full, not as its page timing out.
+PLACE_WAIT_S: Final = 10  # seconds
 ANSWER_MEMORY: Final = 4096  # targets `answered` remembers: the last it refused or turned away
 
 REASONS: Final = {
@@ -101,20 +116,6 @@ def resolve_host(host: str) -> list[Address]:
     return [ip_address(str(info[4][0]).split("%")[0]) for info in found]
 
 
-def _plain(host: str) -> str:
-    """`host` as every spelling of one name compares: lower case, no trailing dot, in IDNA form.
-
-    A browser sends a name in punycode where a caller may have written it in Unicode. The
-    standard codec follows IDNA 2003, so the few names later rules map differently (``ß``, a
-    final sigma) still compare as different, and a name it cannot carry is compared as it is.
-    """
-    host = host.lower().rstrip(".")
-    try:
-        return host.encode("idna").decode("ascii")
-    except UnicodeError:
-        return host
-
-
 class _Bad(Exception):
     """A request the proxy answers with `status` and closes."""
 
@@ -130,16 +131,45 @@ class EgressProxy:
     ``proxy_bypass_list="<-loopback>"``: without that Chrome skips a proxy for loopback and
     link-local addresses and connects to them directly.
 
+    It serves `places` connections at once. A browser keeps the connections of pages it left,
+    so the places fill with tunnels that carry nothing. A connection that finds none free
+    closes the tunnel silent longest, once that tunnel is past `evict_floor_s`. The freed place
+    goes to the connection that has waited longest. With no tunnel past the floor, a connection
+    waits `place_wait_s` and is then answered ``503`` marked ``X-Onyxweb-Egress: full``.
+
     Attributes:
         places: Connections it serves at once.
         evict_floor_s: A tunnel silent for less than this is never closed to make room. Raise it
             to the longest a fetch through this proxy may wait for its page.
+        place_wait_s: Longest a connection waits for a place before it is turned away.
         refusals: Requests refused for their address since it started.
         evictions: Tunnels closed to make room since it started.
         turned_away: Connections that waited for a place and got none, since it started.
     """
 
-    def __init__(
+    is_allowed: Callable[[Address], bool]
+    resolve: Callable[[str], list[Address]]
+    connect: Callable[[str, int], Awaitable[Streams]]
+    places: int
+    evict_floor_s: float
+    place_wait_s: float
+    refusals: int
+    evictions: int
+    turned_away: int
+    _host: str
+    _server: Server | None
+    _url: str
+    _free: int  # places nobody holds
+    _queue: deque[Waiter]  # connections waiting, oldest first
+    _serving: set[_Connection]  # connections holding a place
+    _closing: int  # tunnels closed to make room whose place is not yet given back
+    _answers: dict[Answer, float]  # when the proxy last gave each answer, oldest first
+    _tasks: set[Task[None]]
+    # Every socket it was handed or opened, for as long as the event loop still holds it.
+    _transports: WeakSet[WriteTransport]
+
+    # 7 arguments: each is a knob or a seam a caller sets by name, and none goes with another.
+    def __init__(  # noqa: PLR0913
         self,
         *,
         is_allowed: Callable[[Address], bool] = is_public,
@@ -166,25 +196,136 @@ class EgressProxy:
         """
         self.is_allowed = is_allowed
         self.resolve = resolve
-        self.connect = connect or asyncio.open_connection
+        self.connect = connect or open_connection
         self.places = places
         self.evict_floor_s = evict_floor_s
+        self.place_wait_s = place_wait_s
         self.refusals = 0
         self.evictions = 0
         self.turned_away = 0
-        self._place_wait = place_wait_s
         self._host = host
-        self._server: asyncio.Server | None = None
+        self._server = None
         self._url = ""
-        self._free = places  # places nobody holds
-        self._queue: deque[asyncio.Future[None]] = deque()  # connections waiting, oldest first
-        self._serving: set[_Connection] = set()  # connections holding a place
-        self._closing = 0  # tunnels closed to make room whose place is not yet given back
-        # (marker, host, port) -> when the proxy last gave that answer, oldest first.
-        self._answers: dict[tuple[str, str, int], float] = {}
-        self._tasks: set[asyncio.Task[None]] = set()
-        # Every socket it was handed or opened, for as long as the event loop still holds it.
-        self._transports: WeakSet[asyncio.WriteTransport] = WeakSet()
+        self._free = places
+        self._queue = deque()
+        self._serving = set()
+        self._closing = 0
+        self._answers = {}
+        self._tasks = set()
+        self._transports = WeakSet()
+
+    async def _handle(self, reader: StreamReader, writer: StreamWriter) -> None:
+        """Serve one accepted connection in a place of its own, or turn it away when none comes."""
+        task = current_task()
+        assert task is not None
+        if self._server is None:  # accepted as the proxy closed: `aclose` never saw this task
+            writer.transport.abort()
+            return
+        self._tasks.add(task)
+        self._transports.add(writer.transport)
+        connection = _Connection(self, (reader, writer), task, self.__note, self._transports.add)
+        try:
+            if not await self.__take_place():
+                await connection.turn_away()
+                return
+            self._serving.add(connection)
+            try:
+                await connection.serve()
+            finally:
+                # The only line that gives a place back, so each is given back once.
+                self._serving.discard(connection)
+                self._closing -= connection.evicted
+                self.__release()
+        except CancelledError:
+            connection.cut()  # evicted, or the proxy is closing: nothing is left to drain
+            raise
+        except (ConnectionError, OSError):
+            pass  # the browser went away; nothing to answer
+        finally:
+            self._tasks.discard(task)
+            writer.close()
+
+    async def __take_place(self) -> bool:
+        """Take a place, closing silent tunnels to free one.
+
+        Returns:
+            False when no place came within `place_wait_s`.
+
+        Raises:
+            CancelledError: When cancelled while it waits. A place handed over at that moment
+                is passed on first, so none is lost.
+        """
+        if self._free:
+            self._free -= 1
+            return True
+        loop = get_running_loop()
+        deadline = loop.time() + self.place_wait_s
+        waiter: Waiter = loop.create_future()
+        self._queue.append(waiter)
+        log.debug(
+            f"egress: no place free, {self.held} of {self.places} held and {self.waiting} "
+            f"waiting up to {self.place_wait_s:g}s"
+        )
+        try:
+            while not waiter.done() and (left := deadline - loop.time()) > 0:
+                # Woken by a place or by the deadline. It also looks again when a tunnel can
+                # next be past the floor: the one `__make_room` named, else one that opens now.
+                await wait(
+                    {waiter}, timeout=min(left, self.__make_room() or self.evict_floor_s or left)
+                )
+        except CancelledError:
+            if waiter.done():  # handed a place as it was cancelled: pass it on
+                self.__release()
+            raise
+        finally:
+            self._queue.remove(waiter)
+        return waiter.done()
+
+    def __make_room(self) -> float | None:
+        """Close the tunnels silent longest until every waiting connection has a place coming.
+
+        Returns:
+            Seconds until the next tunnel crosses the floor. None when every waiter is provided
+            for, or no tunnel is left to wait on.
+        """
+        now = monotonic()
+        for tunnel in sorted(
+            (c for c in self._serving if c.relaying and not c.evicted),
+            key=attrgetter("last_active"),
+        ):
+            if self.waiting <= self._closing:
+                break
+            if (silent := now - tunnel.last_active) < self.evict_floor_s:
+                return self.evict_floor_s - silent
+            self.evictions += 1
+            self._closing += 1
+            tunnel.evict()
+            log.info(f"egress full: closed the tunnel to {tunnel.target}, silent {silent:.0f}s")
+        return None
+
+    def __release(self) -> None:
+        """Give a place back: to the connection that has waited longest, else to the free ones."""
+        for waiter in self._queue:
+            if not waiter.done():
+                waiter.set_result(None)
+                return
+        self._free += 1
+
+    def __note(self, marker: Marker, host: str, port: int) -> None:
+        """Remember the answer `marker` given to a connection for `host`:`port`, for `answered`.
+
+        The last `ANSWER_MEMORY` targets are kept, whatever their age.
+        """
+        # Spelled as `answered` spells a URL's host. A name the codec cannot carry stays as it is.
+        host = host.lower().rstrip(".")
+        with suppress(UnicodeError):
+            host = host.encode("idna").decode("ascii")
+        key = (marker, host, port)
+        # Never dropped for its age: a batch asks about its first URL only when its last is done.
+        self._answers.pop(key, None)  # entered again at the end, so the oldest stays first
+        self._answers[key] = monotonic()
+        while len(self._answers) > ANSWER_MEMORY:
+            del self._answers[next(iter(self._answers))]
 
     @property
     def url(self) -> str:
@@ -201,31 +342,39 @@ class EgressProxy:
         """Connections waiting for a place now."""
         return sum(not waiter.done() for waiter in self._queue)
 
-    def answered(self, marker: str, url: str, since: float) -> bool:
-        """Whether the proxy gave `marker` to a connection for `url`'s host and port since then.
+    def answered(self, marker: Marker, url: str, since: float) -> bool:
+        """Tell whether the proxy gave `marker` to a connection for `url`'s host and port.
 
-        This is the proxy's own account of what it did. A page can carry the proxy's marker as
-        a header of its own, and a browser reports every tunnel the proxy would not open the
-        same way, so neither tells a caller what became of its fetch; this does. Hosts compare
-        as names do: without case, without a trailing dot, in IDNA form.
+        Hosts compare as names do: without case, without a trailing dot, in IDNA form. The
+        standard codec follows IDNA 2003. The few names later rules map differently (``ß``, a
+        final sigma) compare as different, and a name the codec cannot carry compares as written.
 
         Args:
-            marker: ``refused`` (an address it will not connect to) or ``full`` (no place).
+            marker: ``refused`` (an address it refuses to connect to) or ``full`` (no place).
             url: The URL whose own host and port are meant.
-            since: A `time.monotonic` reading; only an answer given at or after it counts.
+            since: A `time.monotonic` reading. Only an answer given at or after it counts.
+
+        Returns:
+            False also for a URL with no host, or with a port that is no number.
+
+        Security:
+            Trust this, never the marker a page carries. An origin can send the proxy's header
+            on a page of its own, and a browser reports every tunnel the proxy stopped alike.
         """
         try:
             parts = urlsplit(url)
             port = parts.port or (80 if parts.scheme == "http" else 443)
         except ValueError:
             return False
-        key = (marker, _plain(parts.hostname or ""), port)
-        return self._answers.get(key, float("-inf")) >= since
+        host = (parts.hostname or "").rstrip(".")  # spelled as `__note` spells a target's host
+        with suppress(UnicodeError):
+            host = host.encode("idna").decode("ascii")
+        return self._answers.get((marker, host, port), float("-inf")) >= since
 
     async def start(self) -> str:
         """Listen on a free port and return `url`; starting a started proxy changes nothing."""
         if self._server is None:
-            self._server = await asyncio.start_server(self._handle, self._host, 0, limit=MAX_HEAD)
+            self._server = await start_server(self._handle, self._host, 0, limit=MAX_HEAD)
             self._url = f"http://{self._host}:{self._server.sockets[0].getsockname()[1]}"
             log.info(f"egress proxy listening on {self._url}")
         return self._url
@@ -237,7 +386,7 @@ class EgressProxy:
         stopped reading. Nothing waits on those bytes any more, so its socket is closed as well.
 
         One connection is beyond its reach: one asyncio has accepted but not yet handed over
-        when this is called. asyncio drops it without calling a handler, and its socket stays
+        when this is called. The loop drops it without calling a handler, and its socket stays
         open until it is garbage collected.
         """
         server, self._server = self._server, None
@@ -246,117 +395,11 @@ class EgressProxy:
         server.close()
         for task in list(self._tasks):
             task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        await gather(*self._tasks, return_exceptions=True)
         for transport in list(self._transports):
             transport.abort()
-        await asyncio.sleep(0)  # the loop closes an aborted socket on its next turn
+        await sleep(0)  # the loop closes an aborted socket on its next turn
         await server.wait_closed()
-
-    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        """Serve one accepted connection in a place of its own, or turn it away when none comes."""
-        task = asyncio.current_task()
-        assert task is not None
-        if self._server is None:  # accepted as the proxy closed: `aclose` never saw this task
-            writer.transport.abort()
-            return
-        self._tasks.add(task)
-        self._transports.add(writer.transport)
-        connection = _Connection(self, reader, writer, task)
-        try:
-            if not await self._take_place():
-                await connection.turn_away()
-                return
-            self._serving.add(connection)
-            try:
-                await connection.serve()
-            finally:
-                # The only line that gives a place back, so each is given back once.
-                self._serving.discard(connection)
-                self._closing -= connection.evicted
-                self._release()
-        except asyncio.CancelledError:
-            connection.cut()  # evicted, or the proxy is closing: nothing is left to drain
-        except (ConnectionError, OSError):
-            pass  # the browser went away; nothing to answer
-        finally:
-            self._tasks.discard(task)
-            writer.close()
-
-    async def _take_place(self) -> bool:
-        """Take a place, closing silent tunnels to free one; False when none came in time."""
-        if self._free:
-            self._free -= 1
-            return True
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + self._place_wait
-        waiter: asyncio.Future[None] = loop.create_future()
-        self._queue.append(waiter)
-        try:
-            while not waiter.done() and (left := deadline - loop.time()) > 0:
-                ripe_in = self._make_room()
-                # Woken by a place or by the deadline, and to look again when a tunnel can next
-                # be past the floor: the one `_make_room` named, else one that opens only now.
-                again = ripe_in or self.evict_floor_s or left
-                await asyncio.wait({waiter}, timeout=min(left, again))
-        except asyncio.CancelledError:
-            if waiter.done():  # handed a place as it was cancelled: pass it on
-                self._release()
-            raise
-        finally:
-            self._queue.remove(waiter)
-        return waiter.done()
-
-    def _release(self) -> None:
-        """Give a place back: to the connection that has waited longest, else to the free ones."""
-        for waiter in self._queue:
-            if not waiter.done():
-                waiter.set_result(None)
-                return
-        self._free += 1
-
-    def _make_room(self) -> float | None:
-        """Close the tunnels silent longest until every waiting connection has a place coming.
-
-        Returns:
-            Seconds until the next tunnel crosses the floor, or None when every waiter is
-            provided for or there is no tunnel to wait on.
-        """
-        now = monotonic()
-        tunnels = sorted(
-            (c for c in self._serving if c.relaying and not c.evicted), key=lambda c: c.last_active
-        )
-        for tunnel in tunnels:
-            if self.waiting <= self._closing:
-                break
-            silent = now - tunnel.last_active
-            if silent < self.evict_floor_s:
-                return self.evict_floor_s - silent
-            self.evictions += 1
-            self._closing += 1
-            tunnel.evict()
-            log.info(f"egress full: closed the tunnel to {tunnel.target}, silent {silent:.0f}s")
-        return None
-
-    def _note(self, marker: str, host: str, port: int) -> None:
-        """Remember the answer `marker` given to a connection for `host`:`port`, for `answered`.
-
-        The last `ANSWER_MEMORY` targets are kept, however long ago: a batch asks about its
-        first URL only when its last one is done.
-        """
-        key = (marker, _plain(host), port)
-        self._answers.pop(key, None)  # entered again at the end, so the oldest stays first
-        self._answers[key] = monotonic()
-        while len(self._answers) > ANSWER_MEMORY:
-            del self._answers[next(iter(self._answers))]
-
-    def _note_full(self, host: str, port: int) -> None:
-        """Count a connection turned away, and remember its target."""
-        self.turned_away += 1
-        self._note("full", host, port)
-        log.warning(
-            f"egress full: turned away {host}:{port} after {self._place_wait:g}s, "
-            f"{self.held} of {self.places} places held and none silent {self.evict_floor_s:g}s"
-        )
 
 
 class _Connection:
@@ -366,94 +409,47 @@ class _Connection:
     policy, so nothing below passes them along.
     """
 
+    target: str  # host:port, once the request names it
+    relaying: bool  # copying bytes: only then is silence the tunnel's own
+    last_active: float  # `monotonic` when bytes last moved, either way
+    evicted: bool
+    _proxy: EgressProxy
+    _reader: StreamReader
+    _writer: StreamWriter
+    _task: Task[None]
+    _note: Callable[[Marker, str, int], None]  # records a verdict in the proxy's own account
+    _track: Callable[[WriteTransport], None]  # adds a socket to those the proxy closes
+    _origin: StreamWriter | None
+
     def __init__(
         self,
         proxy: EgressProxy,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-        task: asyncio.Task[None],
+        streams: Streams,
+        task: Task[None],
+        note: Callable[[Marker, str, int], None],
+        track: Callable[[WriteTransport], None],
     ) -> None:
         self._proxy = proxy
-        self._reader = reader
-        self._writer = writer
+        self._reader, self._writer = streams
         self._task = task
-        self._origin: asyncio.StreamWriter | None = None
-        self.target = "?"  # host:port, once the request names it
-        self.relaying = False  # copying bytes: only then is silence the tunnel's own
-        self.last_active = 0.0  # `monotonic` when bytes last moved, either way
+        self._note = note
+        self._track = track
+        self._origin = None
+        self.target = "?"
+        self.relaying = False
+        self.last_active = 0.0
         self.evicted = False
-
-    def evict(self) -> None:
-        """End this tunnel so that another connection can have its place."""
-        self.evicted = True
-        self._task.cancel()
-
-    def cut(self) -> None:
-        """Close both sockets now, dropping what they still hold.
-
-        A close that waits to drain can wait for ever on a peer that is not reading.
-        """
-        for writer in (self._origin, self._writer):
-            if writer is not None:
-                writer.transport.abort()
-
-    async def turn_away(self) -> None:
-        """Answer that the proxy is full.
-
-        The request is read first: its target is what `answered` remembers, and closing on
-        unread bytes would reset the connection before the answer is read.
-        """
-        try:
-            method, target, _ = await self._head()
-            parts = urlsplit(f"//{target}" if method == "CONNECT" else target)
-            where = (parts.hostname or "?", parts.port or (80 if parts.scheme == "http" else 443))
-        except (_Bad, ValueError):
-            where = ("?", 0)
-        proxy = self._proxy
-        proxy._note_full(*where)
-        await self._reply(
-            503,
-            f"the egress proxy is full: {proxy.places} connections are open and none has been "
-            f"silent for {proxy.evict_floor_s:g} s, so this one waited {proxy._place_wait:g} s for "
-            "a place and got none. Fetch fewer pages at once.",
-            marker="full",
-        )
-
-    async def serve(self) -> None:
-        """Read the request, connect where it is allowed to, and relay; else answer the refusal."""
-        try:
-            method, target, headers = await self._head()
-            if method == "CONNECT":
-                host, port = self._authority(target)
-                origin_r, origin_w = await self._dial(host, port)
-                self._writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                await self._writer.drain()
-                await self._relay(origin_r, origin_w)
-                return
-            parts = urlsplit(target)
-            if parts.scheme != "http" or not parts.hostname:
-                raise _Bad(400, "send an absolute http:// URI, or CONNECT host:port")
-            origin_r, origin_w = await self._dial(parts.hostname, parts.port or 80)
-            path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
-            origin_w.write(self._origin_head(method, path, headers))
-            await origin_w.drain()
-            await self._relay(origin_r, origin_w)
-        except _Bad as bad:
-            await self._reply(bad.status, str(bad), marker="refused" if bad.status == 403 else "")
-        finally:
-            if self._origin is not None:
-                self._origin.close()
 
     async def _head(self) -> tuple[str, str, list[tuple[str, str]]]:
         """The request line and headers, as (method, target, [(name, value)])."""
         try:
-            # Not `wait_for`: before Python 3.12 it swallows a cancellation that lands as the
+            # Not `wait_for`. Before Python 3.12 it swallows a cancellation that lands as the
             # read completes, and the connection would then outlive the proxy's close.
-            async with asyncio.timeout(HEAD_TIMEOUT_S):
+            async with timeout(HEAD_TIMEOUT_S):
                 raw = await self._reader.readuntil(b"\r\n\r\n")
-        except asyncio.LimitOverrunError as lo:
+        except LimitOverrunError as lo:
             raise _Bad(431, "the request head is too long") from lo
-        except (asyncio.IncompleteReadError, TimeoutError) as err:
+        except (IncompleteReadError, TimeoutError) as err:
             raise _Bad(400, "the request head never finished") from err
         lines = raw.decode("latin-1").split("\r\n")
         pieces = lines[0].split(" ")
@@ -483,14 +479,14 @@ class _Connection:
         """Resolve `host` once, refuse unless every answer is allowed, connect to one that is."""
         proxy = self._proxy
         try:
-            addresses = await asyncio.to_thread(proxy.resolve, host)
+            addresses = await to_thread(proxy.resolve, host)
         except OSError as oe:
             raise _Bad(502, f"cannot resolve {host}") from oe
         if not addresses:
             raise _Bad(502, f"cannot resolve {host}")
         if not all(proxy.is_allowed(a) for a in addresses):
             proxy.refusals += 1
-            proxy._note("refused", host, port)
+            self._note("refused", host, port)
             log.warning(f"egress refused {host}:{port}")
             raise _Bad(
                 403, f"{host} is a private or internal address; only public addresses are fetched."
@@ -499,12 +495,12 @@ class _Connection:
         for address in addresses:
             # Connect to the address that was checked, never to the name again.
             try:
-                async with asyncio.timeout(CONNECT_TIMEOUT_S):
+                async with timeout(CONNECT_TIMEOUT_S):
                     streams = await proxy.connect(str(address), port)
             except (OSError, TimeoutError):
                 continue
             self._origin = streams[1]  # held from here, so every way out of `serve` closes it
-            proxy._transports.add(streams[1].transport)
+            self._track(streams[1].transport)
             return streams
         raise _Bad(502, f"cannot connect to {host}:{port}")
 
@@ -522,10 +518,10 @@ class _Connection:
             kept.append("Connection: close")
         return "\r\n".join([f"{method} {path} HTTP/1.1", *kept, "", ""]).encode("latin-1")
 
-    async def _relay(self, origin_r: asyncio.StreamReader, origin_w: asyncio.StreamWriter) -> None:
+    async def _relay(self, origin_r: StreamReader, origin_w: StreamWriter) -> None:
         """Copy both ways until one side ends and the other has had `GRACE_S` to drain."""
 
-        async def pipe(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> None:
+        async def pipe(source: StreamReader, sink: StreamWriter) -> None:
             """Copy `source` to `sink` until it ends, then tell the sink nothing more is coming."""
             try:
                 while data := await source.read(CHUNK):
@@ -539,25 +535,24 @@ class _Connection:
 
         self.last_active = monotonic()
         self.relaying = True
-        up = asyncio.create_task(pipe(self._reader, origin_w))
-        down = asyncio.create_task(pipe(origin_r, self._writer))
+        up = create_task(pipe(self._reader, origin_w))
+        down = create_task(pipe(origin_r, self._writer))
         try:
-            _, pending = await asyncio.wait({up, down}, return_when=asyncio.FIRST_COMPLETED)
+            _, pending = await wait({up, down}, return_when=FIRST_COMPLETED)
             if pending:
-                await asyncio.wait(pending, timeout=GRACE_S)
+                await wait(pending, timeout=GRACE_S)
         finally:
             self.relaying = False
             up.cancel()
             down.cancel()
             # Waited for, so a connection that is over leaves no task of its own running. A
             # cancelled pipe ends at its next step, also behind a peer that is not reading.
-            await asyncio.wait({up, down})
+            await wait({up, down})
 
-    async def _reply(self, status: int, message: str, *, marker: str = "") -> None:
+    async def _reply(self, status: int, message: str, *, marker: Marker | None = None) -> None:
         """Answer the browser with `status` and close.
 
-        `marker` is the proxy's own verdict, sent as `REFUSED_HEADER`: ``refused`` for an address
-        it will not connect to, ``full`` when it had no place.
+        `marker` is the proxy's own verdict, sent as `REFUSED_HEADER`.
         """
         body = f"{message}\n".encode()
         marked = f"{REFUSED_HEADER}: {marker}\r\n" if marker else ""
@@ -570,6 +565,74 @@ class _Connection:
             await self._writer.drain()
         except (ConnectionError, OSError):
             pass
+
+    async def serve(self) -> None:
+        """Read the request, connect where it is allowed to, and relay; else answer the refusal."""
+        try:
+            method, target, headers = await self._head()
+            if method == "CONNECT":
+                host, port = self._authority(target)
+                origin_r, origin_w = await self._dial(host, port)
+                self._writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                await self._writer.drain()
+                await self._relay(origin_r, origin_w)
+                return
+            parts = urlsplit(target)
+            if parts.scheme != "http" or not parts.hostname:
+                raise _Bad(400, "send an absolute http:// URI, or CONNECT host:port")
+            origin_r, origin_w = await self._dial(parts.hostname, parts.port or 80)
+            path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+            origin_w.write(self._origin_head(method, path, headers))
+            await origin_w.drain()
+            await self._relay(origin_r, origin_w)
+        except _Bad as bad:
+            await self._reply(
+                bad.status,
+                str(bad),
+                # 403 is the one status of its own that is a verdict: an address it refused.
+                marker="refused" if bad.status == HTTPStatus.FORBIDDEN else None,
+            )
+        finally:
+            if self._origin is not None:
+                self._origin.close()
+
+    async def turn_away(self) -> None:
+        """Answer that the proxy is full, and count the connection as turned away."""
+        host, port = "?", 0
+        # The request is read first. Its target is what `answered` remembers, and closing on
+        # unread bytes would reset the connection before the browser reads the answer.
+        with suppress(_Bad, ValueError):
+            method, target, _ = await self._head()
+            parts = urlsplit(f"//{target}" if method == "CONNECT" else target)
+            port = parts.port or (80 if parts.scheme == "http" else 443)
+            host = parts.hostname or host
+        proxy = self._proxy
+        proxy.turned_away += 1
+        self._note("full", host, port)
+        log.warning(
+            f"egress full: turned away {host}:{port} after {proxy.place_wait_s:g}s, {proxy.held} "
+            f"of {proxy.places} places held and none silent {proxy.evict_floor_s:g}s; fetch fewer "
+            "pages at once"
+        )
+        await self._reply(
+            503,
+            f"the egress proxy is full: {proxy.places} connections are open and none has been "
+            f"silent for {proxy.evict_floor_s:g} s, so this one waited {proxy.place_wait_s:g} s "
+            "for a place and got none. Fetch fewer pages at once.",
+            marker="full",
+        )
+
+    def evict(self) -> None:
+        """End this tunnel so that another connection can have its place."""
+        self.evicted = True
+        self._task.cancel()
+
+    def cut(self) -> None:
+        """Close both sockets now, dropping what they still hold."""
+        # A close that waits to drain can wait for ever on a peer that is not reading.
+        for writer in (self._origin, self._writer):
+            if writer is not None:
+                writer.transport.abort()
 
 
 __all__ = ["REFUSED_HEADER", "EgressProxy", "is_public", "resolve_host"]

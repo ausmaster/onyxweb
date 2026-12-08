@@ -5,53 +5,35 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
 ## [Unreleased]
 
 ### Fixed
-- The egress proxy no longer leaves a connection waiting without limit when every place is held,
-  which a busy server showed as `navigation_timeout` on pages that answer in a second. The proxy
-  serves 256 connections at once, and a browser keeps the connections of pages it has left, so
-  the places filled with tunnels that carried nothing and every new connection waited for one,
-  with no limit and no trace. A connection that finds no place free now closes the tunnel that
-  has been silent longest, and the place goes to the connection that has waited longest. A
-  tunnel is never closed while a fetch may still be waiting on it: the proxy cannot tell one
-  that waits on a slow answer from an idle one, so it keeps each until it has been silent for
-  the longest navigation budget (`ONYXWEB_SERVER_MAX_TIMEOUT_MS`, 60 s by default), and never
-  for less than 30 s.
-- The wait for a place is bounded. When no tunnel may be closed, a connection waits 10 s at most
-  and is then answered `503` marked `X-Onyxweb-Egress: full`, with a warning in the log
-  (`egress full: turned away host:port`). A page's own request that is turned away fails by
-  itself, and the page loads without it.
+- A full egress proxy no longer leaves a connection waiting without limit, which a busy server
+  showed as `navigation_timeout` on fast pages. A connection that finds no place free closes
+  the tunnel silent longest, and the freed place goes to the connection that has waited longest.
+- The proxy never closes a tunnel a fetch may still wait on. It keeps each tunnel until it has
+  been silent for `ONYXWEB_SERVER_MAX_TIMEOUT_MS` (60 s by default), and never for less than
+  30 s.
+- The wait for a place is bounded at 10 s. The proxy then answers `503` marked
+  `X-Onyxweb-Egress: full`, and logs `egress full: turned away host:port`. A page's own request
+  that is turned away fails alone, and the page loads without it.
 - A page whose origin sends `X-Onyxweb-Egress: refused` is no longer reported as `refused_url`.
-  The header is the proxy's mark on its own answers, and the server went by it alone, so any
-  origin could have its page called a refusal. The server now asks the proxy whether it gave
-  that answer for that host, and a page that only carries the mark comes back as the page.
-- `EgressProxy.aclose()` ends every connection the proxy is serving. When it returns, their
-  tasks are over and each socket the proxy was handed or opened is closed: also behind a peer
-  that is not reading, and also the socket of a connection that was already over but still
-  flushing to such a peer, which from Python 3.12 kept `aclose()` from returning. Before, a
-  connection accepted as it was called was served on after the close, and on Python 3.11 so
-  was one whose request arrived at that moment, with `aclose()` not returning while it was
-  served. Two connections stay outside it, by asyncio's doing. One accepted as `aclose()` is
-  called can be handed to the proxy only after it has returned (before Python 3.12); the proxy
-  closes it there, unserved. One that asyncio has accepted and then never hands over is
-  dropped without a handler, and its socket stays open until it is garbage collected.
+  The server asks the proxy whether it gave that answer for that host. A page that only carries
+  the marker comes back as the page.
+- `EgressProxy.aclose()` ends every connection the proxy is serving and closes each of their
+  sockets, also behind a peer that is not reading. From Python 3.12 such a peer kept `aclose()`
+  from returning. A connection accepted as `aclose()` is called is closed unserved. A connection
+  asyncio accepted and never hands over stays open until it is garbage collected.
 
 ### Added
-- `egress_full`: what a fetch fails as when its own connection was turned away by a full proxy.
-  It is a 503 over HTTP, the failure in the URL's place in a batch, and a tool error over MCP;
-  before, it could only have shown as the page timing out. The proxy's own `503` page is never
-  handed back as the origin's answer. The connection is the fetch's own when it goes to the
-  host and port of its URL, compared as names are (case, a trailing dot, punycode), or to
-  where a plain-http redirect led. The README lists the fetches a full proxy stops that are
-  not named: a redirect over https to another host is one, because the browser does not say
-  which host a failed tunnel was for.
+- `egress_full`: what a fetch fails as when a full proxy turned its own connection away. It is a
+  503 over HTTP, the failure in the URL's place in a batch, and a tool error over MCP. The
+  README lists the fetches a full proxy stops without that name.
 - `/health` shows what the proxy's places are doing: `egress_places`, `egress_held`,
-  `egress_waiting`, `egress_evictions` (tunnels closed to make room) and `egress_turned_away`.
-- `EgressProxy(places=, evict_floor_s=, place_wait_s=)` set the three numbers above for a proxy
-  of your own, and `held`, `waiting`, `evictions` and `turned_away` read them back.
-  `evict_floor_s` can be raised on a running proxy, and a `ServerCore` raises its proxy's to
-  its longest navigation budget.
+  `egress_waiting`, `egress_evictions` and `egress_turned_away`.
+- `EgressProxy(places=, evict_floor_s=, place_wait_s=)` set its 3 numbers, which are attributes
+  of the same names. `held`, `waiting`, `evictions` and `turned_away` read its state. A
+  `ServerCore` raises its proxy's `evict_floor_s` to its longest navigation budget.
 - `EgressProxy.answered(marker, url, since)`: whether the proxy refused (`refused`) or turned
-  away (`full`) a connection for that URL's host and port since then. It is the proxy's own
-  record, which a page cannot write.
+  away (`full`) a connection for that URL's host and port since then. A page cannot write that
+  record.
 
 ## [0.1.3] - 2026-11-24
 
