@@ -7,11 +7,14 @@ every address a name resolves to. ``REQUESTS`` is the second, the forward proxy 
 pointed at: a request (CONNECT or plain GET, well formed or not, to a public or private target)
 gives a status, what the origin saw and what the proxy dialled, and a refusal is marked and
 counted. The tests of a full proxy hold every place with tunnels of their own: the one silent
-longest is closed for a newcomer, none silent for less than the floor ever is, and a newcomer no
-place comes for is turned away in bounded time, marked and counted. The last tables drive a real
-Chrome through a core wired to the proxy: an image, a redirect, an https navigation and a script
-that each aim at a private host must never reach it, and a fetch the proxy had no place for
-fails as that.
+longest is closed for a newcomer, again for the next, never one silent for less than the floor,
+and a newcomer no place comes for is turned away in bounded time, marked and counted. A marker
+is a claim an origin can copy, so the proxy keeps its own account of what it answered, by target
+(``SPELLINGS``). The last tables drive a real Chrome through a core wired to the proxy: an
+image, a redirect, an https navigation and a script that each aim at a private host must never
+reach it, and a fetch the proxy had no place for fails as that. ``VERDICTS`` is what a fetch is
+called when the proxy did something to another host meanwhile, when a redirect took it
+elsewhere, or when the origin sends the proxy's marker itself.
 """
 
 from __future__ import annotations
@@ -20,20 +23,25 @@ import gc
 import socket
 from asyncio import (
     Event,
+    IncompleteReadError,
     StreamReader,
     StreamWriter,
+    Task,
     all_tasks,
     create_task,
+    gather,
     get_running_loop,
     open_connection,
     sleep,
     start_server,
+    timeout,
     wait_for,
 )
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from ipaddress import ip_address
+from logging import INFO
 from threading import Thread
 from time import monotonic
 from typing import Any
@@ -48,7 +56,7 @@ from onyxweb_server.core import (
     ServerCore,
     check_url,
 )
-from onyxweb_server.egress import EVICT_FLOOR_S, EgressProxy, is_public
+from onyxweb_server.egress import EVICT_FLOOR_S, Address, EgressProxy, is_public
 from pytest_httpserver import HTTPServer
 
 _SCHEME = "only http and https"
@@ -449,11 +457,11 @@ class Tunnel:
         self.head = b""
 
     @classmethod
-    async def dial(cls, proxy: EgressProxy, port: int) -> Tunnel:
+    async def dial(cls, proxy: EgressProxy, port: int, host: str = "127.0.0.1") -> Tunnel:
         """Connect and ask for the tunnel, without waiting for the proxy's answer."""
-        host, listening = proxy.url.removeprefix("http://").rsplit(":", 1)
-        tunnel = cls(*await open_connection(host, int(listening)))
-        tunnel.writer.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+        address, listening = proxy.url.removeprefix("http://").rsplit(":", 1)
+        tunnel = cls(*await open_connection(address, int(listening)))
+        tunnel.writer.write(f"CONNECT {host}:{port} HTTP/1.1\r\n\r\n".encode())
         await tunnel.writer.drain()
         return tunnel
 
@@ -495,7 +503,36 @@ async def _until(holds: Callable[[], bool], within: float = 5) -> None:
 def _proxy_tasks() -> list[str]:
     """The proxy's own tasks still alive: a connection's handler, or one of its two pipes."""
     names = [getattr(task.get_coro(), "__qualname__", "") for task in all_tasks()]
-    return [name for name in names if name.startswith(("EgressProxy.", "_Connection."))]
+    return [n for n in names if n.startswith(("EgressProxy.", "_Connection.", "_Recorded."))]
+
+
+class _Recorded(EgressProxy):
+    """A proxy that keeps every socket it is handed or opens, so a test can look at each.
+
+    Kept here, a socket the proxy let go of without closing stays as the proxy left it: from
+    Python 3.12 the interpreter closes a stream nothing refers to any more.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.sockets: list[StreamWriter] = []
+        connect = self.connect
+
+        async def recorded(host: str, port: int) -> tuple[StreamReader, StreamWriter]:
+            streams = await connect(host, port)
+            self.sockets.append(streams[1])
+            return streams
+
+        self.connect = recorded
+
+    async def _handle(self, reader: StreamReader, writer: StreamWriter) -> None:
+        self.sockets.append(writer)
+        await super()._handle(reader, writer)
+
+    def open_sockets(self, among: list[StreamWriter] | None = None) -> list[StreamWriter]:
+        """Those of its sockets, or of `among`, not closed: a closing one still flushing counts."""
+        sockets = self.sockets if among is None else among
+        return [w for w in sockets if w.transport.get_extra_info("socket").fileno() != -1]
 
 
 async def test_a_full_proxy_closes_the_tunnel_silent_longest() -> None:
@@ -522,6 +559,69 @@ async def test_a_full_proxy_closes_the_tunnel_silent_longest() -> None:
             for kept in (oldest, newest, newcomer):
                 assert await kept.echo(b"still here") == b"still here"
             assert (proxy.evictions, proxy.turned_away, proxy.held) == (1, 0, 3)
+        finally:
+            await proxy.aclose()
+
+
+async def test_a_full_proxy_makes_room_again_for_each_newcomer() -> None:
+    """Making room is not spent by its first use: each later newcomer gets a place the same way.
+
+    New test: every test around it closes one tunnel on its proxy, and a proxy that could do it
+    only once would pass them all. Here there is one place and three connections one after the
+    other, so the second takes the first's place and the third takes the second's.
+    """
+    async with Upstream.serving("echo") as origin:
+        proxy = EgressProxy(is_allowed=_ALLOW["local"], places=1, evict_floor_s=0.3, place_wait_s=3)
+        await proxy.start()
+        try:
+            first = await Tunnel.through(proxy, origin.port)
+            began = monotonic()
+            second = await Tunnel.through(proxy, origin.port)
+            third = await Tunnel.through(proxy, origin.port)
+            took = monotonic() - began
+            assert took < 2, f"{took:.2f}s: one of them waited out the clock for its place"
+            assert await first.rest() == b"" and await second.rest() == b""
+            assert await third.echo() == b"ping"
+            assert (proxy.evictions, proxy.turned_away, proxy.held) == (2, 0, 1)
+        finally:
+            await proxy.aclose()
+
+
+@pytest.mark.parametrize("apart", [0.0, 0.4], ids=["ripe_together", "ripe_one_after_the_other"])
+async def test_connections_waiting_together_are_each_given_a_place_in_turn(apart: float) -> None:
+    """Two connections waiting at once both get a place, and the one that came first gets the first.
+
+    New test: one waiting connection cannot show whose turn it is. Two tunnels hold both places
+    and two connections wait for them. When both tunnels pass the floor together, both are
+    closed and both connections served. When one passes it `apart` seconds before the other,
+    the place it frees must go to the connection that has waited longest.
+    """
+    async with Upstream.serving("echo") as origin:
+        proxy = EgressProxy(is_allowed=_ALLOW["local"], places=2, evict_floor_s=0.6, place_wait_s=5)
+        await proxy.start()
+        try:
+            early = await Tunnel.through(proxy, origin.port)
+            late = await Tunnel.through(proxy, origin.port)
+            first = await Tunnel.dial(proxy, origin.port)
+            await _until(lambda: proxy.waiting == 1)
+            second = await Tunnel.dial(proxy, origin.port)
+            await _until(lambda: proxy.waiting == 2)
+            if apart:
+                await sleep(apart)
+                assert await late.echo() == b"ping"  # `late` is silent only from here
+
+            async def served(tunnel: Tunnel) -> float:
+                await tunnel.answered()
+                return monotonic()
+
+            at_first, at_second = await gather(served(first), served(second))
+            assert (first.status, second.status) == (200, 200), (first.head, second.head)
+            if apart:
+                gap = at_second - at_first
+                assert gap > apart / 2, f"the first to wait was served {-gap:.2f}s after the second"
+            assert await early.rest() == b"" and await late.rest() == b""
+            assert [await t.echo() for t in (first, second)] == [b"ping", b"ping"]
+            assert (proxy.evictions, proxy.turned_away, proxy.held) == (2, 0, 2)
         finally:
             await proxy.aclose()
 
@@ -617,6 +717,66 @@ async def test_a_tunnel_waiting_on_a_slow_answer_is_never_closed_for_room() -> N
             await proxy.aclose()
 
 
+# name -> (the proxy's own floor in seconds, the core's longest navigation budget in ms). Scaled
+# down from what ships (30 s and 60 000 ms); in both rows the longer of the two is 2 s.
+FLOORS: dict[str, tuple[float, int]] = {
+    "a_budget_longer_than_the_proxy_s_floor_raises_it": (0.4, 2000),
+    "a_budget_shorter_than_the_proxy_s_floor_leaves_it": (2.0, 400),
+}
+
+
+@pytest.mark.parametrize("name", list(FLOORS))
+async def test_a_core_s_proxy_keeps_a_tunnel_as_long_as_a_fetch_may_wait_for_its_page(
+    name: str,
+) -> None:
+    """A core's proxy never closes a tunnel silent for less than the longest navigation budget.
+
+    New test: a caller may ask a core to wait longer for a page than the proxy's own floor, and
+    the tunnel that page's answer comes through is silent all that time. The answer here takes
+    1.2 s, longer than the shorter of the two numbers and inside the longer one, and a newcomer
+    presses for the place meanwhile. The answer must arrive. Once the tunnel has been silent
+    for the longer of the two it is closed for a newcomer like any other, so the floor follows
+    the budget and is not just out of reach. No browser is built: the core is never asked to
+    fetch.
+    """
+    floor, budget_ms = FLOORS[name]
+    async with Upstream.serving("echo", delay=1.2) as origin:
+        proxy = EgressProxy(
+            is_allowed=_ALLOW["local"], places=1, evict_floor_s=floor, place_wait_s=1.0
+        )
+        core = ServerCore(egress=proxy, config=CoreConfig(egress=True, max_timeout_ms=budget_ms))
+        try:
+            await proxy.start()
+            asking = await Tunnel.through(proxy, origin.port)
+            asking.writer.write(b"a question")
+            await asking.writer.drain()
+
+            async def arrival() -> float:
+                assert await wait_for(asking.reader.readexactly(10), 5) == b"a question"
+                return monotonic()
+
+            arriving = create_task(arrival())
+            await sleep(0.5)  # silent for longer than the shorter of the two numbers
+            turned = await (await Tunnel.dial(proxy, origin.port)).answered()
+            answered_at: float | None = None
+            with suppress(IncompleteReadError):  # the tunnel closed under the answer: said below
+                answered_at = await arriving
+            assert answered_at is not None, "the slow answer was cut"
+            assert turned.status == 503, "the newcomer was given the place of a waiting tunnel"
+            assert proxy.evictions == 0
+
+            await sleep(1.2)
+            newcomer = await Tunnel.through(proxy, origin.port)  # waits for the floor, then in
+            silent = monotonic() - answered_at
+            assert 1.9 < silent < 3.0, f"closed after {silent:.2f}s of silence, not after 2 s"
+            assert await asking.rest() == b""
+            assert await newcomer.echo(within=5) == b"ping"
+            assert (proxy.evictions, proxy.turned_away) == (1, 1)
+        finally:
+            await core.aclose()
+            await proxy.aclose()
+
+
 async def test_a_connection_no_place_comes_for_is_turned_away_in_time_and_named() -> None:
     """With nothing to close, the wait for a place is bounded, and its failure says "full".
 
@@ -641,9 +801,11 @@ async def test_a_connection_no_place_comes_for_is_turned_away_in_time_and_named(
             assert 0.9 < waited < 4, f"turned away after {waited:.2f}s, not after its 1 s wait"
             assert (proxy.turned_away, proxy.evictions, proxy.refusals) == (1, 0, 0)
             assert len(connects.calls) == 1, "the proxy dialled for a connection it turned away"
-            assert proxy.full_for("127.0.0.1", origin.port, since)
-            assert not proxy.full_for("127.0.0.1", origin.port, monotonic())
-            assert not proxy.full_for("127.0.0.2", origin.port, since)
+            target = f"https://127.0.0.1:{origin.port}/"
+            assert proxy.answered("full", target, since)
+            assert not proxy.answered("full", target, monotonic()), "an answer from before counts"
+            assert not proxy.answered("full", f"https://127.0.0.2:{origin.port}/", since)
+            assert not proxy.answered("refused", target, since)
             assert await held.echo() == b"ping", "the held tunnel did not survive"
 
             waiting = await Tunnel.dial(proxy, origin.port)
@@ -653,6 +815,140 @@ async def test_a_connection_no_place_comes_for_is_turned_away_in_time_and_named(
             assert (proxy.turned_away, proxy.waiting, proxy.held) == (1, 0, 1)
         finally:
             await proxy.aclose()
+
+
+@dataclass(frozen=True)
+class Spelling:
+    """What a connection asked the proxy for, and a URL a caller later asks the proxy about."""
+
+    asked: str  # the target on the request line, as a browser spells it
+    url: str  # the URL a caller fetched
+    same: bool = True  # whether the proxy's answer to `asked` is its answer for `url`
+    method: str = "CONNECT"
+
+
+# A browser lower-cases a host, sends a name in punycode, keeps a trailing dot and brackets an
+# IPv6 literal. A caller's URL may spell the same host any other way.
+SPELLINGS: dict[str, Spelling] = {
+    "the_same_host_and_port": Spelling("example.test:443", "https://example.test/"),
+    "whatever_the_path": Spelling("example.test:443", "https://example.test/a/b?c=d#e"),
+    "with_the_port_written_out": Spelling("example.test:443", "https://example.test:443/"),
+    "in_another_case": Spelling("example.test:443", "https://EXAMPLE.Test/"),
+    "with_a_trailing_dot_in_the_url": Spelling("example.test:443", "https://example.test./"),
+    "with_a_trailing_dot_from_the_browser": Spelling("example.test.:443", "https://example.test/"),
+    "a_name_the_browser_sent_in_punycode": Spelling(
+        "xn--bcher-kva.test:443", "https://bücher.test/"
+    ),
+    "the_same_name_in_capitals_with_a_dot": Spelling(
+        "xn--bcher-kva.test.:443", "https://BÜCHER.test./"
+    ),
+    "a_name_already_in_punycode": Spelling(
+        "xn--bcher-kva.test:443", "https://xn--bcher-kva.test/"
+    ),
+    "an_ipv6_literal": Spelling(
+        "[2606:4700:4700::1111]:8443", "https://[2606:4700:4700::1111]:8443/"
+    ),
+    "a_plain_http_request": Spelling(
+        "http://example.test/x", "http://example.test/y", method="GET"
+    ),
+    "a_plain_http_request_to_a_port": Spelling(
+        "http://example.test:8080/x", "http://EXAMPLE.test.:8080/", method="GET"
+    ),
+    # --- and what is another target ------------------------------------------------------------
+    "another_host": Spelling("example.test:443", "https://other.test/", same=False),
+    "a_host_under_it": Spelling("www.example.test:443", "https://example.test/", same=False),
+    "another_port": Spelling("example.test:443", "https://example.test:8443/", same=False),
+    # http://x/ that redirects to https://x/ is port 80 against 443: not the same target.
+    "the_same_host_over_the_other_scheme": Spelling(
+        "example.test:443", "http://example.test/", same=False
+    ),
+    "a_url_with_no_host": Spelling("example.test:443", "example.test", same=False),
+    "a_url_whose_port_is_no_number": Spelling(
+        "example.test:443", "https://example.test:https/", same=False
+    ),
+}
+
+
+def _private_names(host: str) -> list[Address]:
+    """A resolver to which an address is itself and every name is a private address."""
+    try:
+        return [ip_address(host)]
+    except ValueError:
+        return [ip_address("10.1.2.3")]
+
+
+@pytest.mark.parametrize("marker", ["full", "refused"])
+@pytest.mark.parametrize("name", list(SPELLINGS))
+async def test_the_proxy_remembers_which_target_it_answered_however_it_is_spelled(
+    name: str, marker: str
+) -> None:
+    """`answered` is true for the host and port the proxy gave that answer to, and no other.
+
+    New table: a row of ``REQUESTS`` is what one request gets, and this is what the proxy says
+    about it afterwards, which is how a caller tells the proxy's own answer from an origin's
+    page that copies its marker. Each row is asked both ways the proxy stops a connection:
+    turned away from a proxy with no place, and refused for a private address.
+    """
+    row = SPELLINGS[name]
+    other = {"full": "refused", "refused": "full"}[marker]
+    async with Upstream.serving("echo") as origin:
+        proxy = EgressProxy(
+            is_allowed=_ALLOW["local"],
+            resolve=_private_names,
+            places=1 if marker == "full" else 2,
+            place_wait_s=0.05,
+        )
+        await proxy.start()
+        host, port = proxy.url.removeprefix("http://").rsplit(":", 1)
+        try:
+            holding = await Tunnel.through(proxy, origin.port)  # the one place, when there is one
+            since = monotonic()
+            reader, writer = await open_connection(host, int(port))
+            writer.write(f"{row.method} {row.asked} HTTP/1.1\r\n\r\n".encode())
+            await writer.drain()
+            head = await wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+            assert f"X-Onyxweb-Egress: {marker}".encode() in head, head
+            writer.close()
+            assert proxy.answered(marker, row.url, since) is row.same
+            assert not proxy.answered(other, row.url, since), "one answer was taken for the other"
+            assert not proxy.answered(marker, row.url, monotonic()), "an old answer still counts"
+            assert await holding.echo() == b"ping"
+        finally:
+            await proxy.aclose()
+
+
+async def test_the_proxy_remembers_the_last_targets_it_answered_and_no_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What `answered` goes by is bounded by a count of targets, and it is the newest that stay.
+
+    New test: the table above asks about one answer. This is the memory itself, cut to three
+    targets so four fill it. Nothing is dropped for its age: a batch asks about its first URL
+    only once its last is done, however long that took.
+    """
+    monkeypatch.setattr("onyxweb_server.egress.ANSWER_MEMORY", 3)
+    proxy = EgressProxy(resolve=_private_names)
+    await proxy.start()
+    since = monotonic()
+    try:
+
+        async def refuse(name: str) -> None:
+            tunnel = await (await Tunnel.dial(proxy, 443, host=name)).answered()
+            assert tunnel.status == 403, tunnel.head
+
+        def remembered() -> list[str]:
+            names = ("a", "b", "c", "d")
+            return [n for n in names if proxy.answered("refused", f"https://{n}.test/", since)]
+
+        for name in ("a.test", "b.test", "c.test"):
+            await refuse(name)
+        assert remembered() == ["a", "b", "c"]
+        await refuse("a.test")  # answered again, so `b` is now the one answered longest ago
+        await refuse("d.test")
+        assert remembered() == ["a", "c", "d"], "the memory did not let go of its oldest answer"
+        assert proxy.refusals == 5
+    finally:
+        await proxy.aclose()
 
 
 async def test_an_evicted_tunnel_is_closed_at_both_ends_and_frees_one_place() -> None:
@@ -749,7 +1045,89 @@ async def test_a_tunnel_stalled_at_both_ends_is_still_closed_when_evicted() -> N
             await proxy.aclose()
 
 
-@pytest.mark.parametrize("ticks", range(10))
+def _pipes() -> list[str]:
+    """The proxy's tasks that copy a tunnel's bytes, two for each tunnel that is open."""
+    return [name for name in _proxy_tasks() if name.endswith("pipe")]
+
+
+async def test_a_tunnel_closed_for_room_is_over_before_its_place_is_handed_on() -> None:
+    """A place goes to the next connection only once the tunnel that held it runs nothing more.
+
+    New test: a place counts what the proxy is running, so one handed on while the old tunnel
+    still has a task copying bytes is one more than the count says. The hand-over is watched for
+    on every turn of the event loop, and the tunnel's tasks are looked for in that same turn.
+    The two tasks of the open tunnel are the positive control: the look does see them.
+    """
+    async with Upstream.serving("echo") as origin:
+        proxy = EgressProxy(is_allowed=_ALLOW["local"], places=1, evict_floor_s=0.3, place_wait_s=5)
+        await proxy.start()
+        try:
+            old = await Tunnel.through(proxy, origin.port)
+            assert len(_pipes()) == 2, "the look does not see a tunnel's tasks"
+            newcomer = await Tunnel.dial(proxy, origin.port)
+            await _until(lambda: proxy.waiting == 1)
+            deadline = monotonic() + 5
+            while proxy.waiting:  # until the place is handed on
+                assert monotonic() < deadline, "the newcomer was never given a place"
+                await sleep(0)
+            assert _pipes() == [], "the place was handed on while the old tunnel still ran"
+            assert (await newcomer.answered()).status == 200
+            assert await old.rest() == b""
+            assert (proxy.evictions, proxy.turned_away) == (1, 0)
+        finally:
+            await proxy.aclose()
+
+
+@pytest.mark.parametrize("stalled", ["browser", "origin"])
+async def test_closing_the_proxy_closes_a_socket_still_flushing_to_a_stalled_peer(
+    stalled: str,
+) -> None:
+    """`aclose` closes the socket of a connection that is over but still owes its peer bytes.
+
+    New test: a connection that ends is closed gracefully, so what the proxy still holds for
+    its peer is delivered first. A peer that never reads keeps that socket open for good, and
+    from Python 3.12 a server that closes waits for it. Both ends here are plain sockets the
+    test holds, and the `stalled` one never reads. The other sends until the proxy holds bytes
+    it cannot deliver, and then both ends finish the tunnel.
+    """
+    loop = get_running_loop()
+    proxy = _Recorded(is_allowed=_ALLOW["local"])
+    await proxy.start()
+    host, port = proxy.url.removeprefix("http://").rsplit(":", 1)
+    try:
+        with (
+            socket.create_server(("127.0.0.1", 0)) as listening,
+            socket.create_connection((host, int(port))) as browser,
+        ):
+            listening.setblocking(False)
+            browser.setblocking(False)
+            ask = f"CONNECT 127.0.0.1:{listening.getsockname()[1]} HTTP/1.1\r\n\r\n".encode()
+            await loop.sock_sendall(browser, ask)
+            accepted, _ = await wait_for(loop.sock_accept(listening), 5)
+            with accepted as origin:
+                origin.setblocking(False)
+                answer = await wait_for(loop.sock_recv(browser, 4096), 5)
+                assert answer.startswith(b"HTTP/1.1 200"), answer
+                quiet, sender = (browser, origin) if stalled == "browser" else (origin, browser)
+                undelivered = proxy.sockets[1 if stalled == "origin" else 0].transport
+                began = monotonic()
+                while not undelivered.get_write_buffer_size():  # until it cannot be delivered
+                    assert monotonic() - began < 20, f"the {stalled}'s end never filled"
+                    await wait_for(loop.sock_sendall(sender, b"x" * 8192), 5)
+                    await sleep(0.005)
+                quiet.shutdown(socket.SHUT_WR)  # the stalled end has said all it will
+                sender.close()  # and so has the other: the tunnel is over both ways
+                await _until(lambda: proxy.held == 0 and not _proxy_tasks())
+                await sleep(0.05)
+                assert len(proxy.open_sockets()) == 1, "nothing is left flushing: shows nothing"
+                async with timeout(5):  # not `wait_for`, which gives the loop turns of its own
+                    await proxy.aclose()
+                assert proxy.open_sockets() == [], "a socket was left open, flushing to nobody"
+    finally:
+        await proxy.aclose()
+
+
+@pytest.mark.parametrize("ticks", range(25))
 @pytest.mark.parametrize("moment", ["as_it_evicts", "as_it_accepts"])
 # From Python 3.13 asyncio's own destructor raises when the connection it dropped (see below) is
 # collected: it reports to a server that has finished closing. asyncio's, and expected here.
@@ -765,9 +1143,12 @@ async def test_closing_the_proxy_during_an_eviction_leaves_nothing_behind(
     moment, so across the cases it lands on every step that follows: ``as_it_evicts`` after a
     tunnel was told to go, on each step of its way out and of the newcomer's way in, and
     ``as_it_accepts`` after the newcomer began to connect, on each step of its being accepted.
+    How many turns a step takes is asyncio's business and moves between Python versions. The
+    last turn a broken proxy was caught on is 14 on Python 3.11 and 11 on 3.15, and the range
+    runs ten turns past that.
     """
     async with Upstream.serving("echo") as origin:
-        proxy = EgressProxy(is_allowed=_ALLOW["local"], places=1, evict_floor_s=0.2, place_wait_s=5)
+        proxy = _Recorded(is_allowed=_ALLOW["local"], places=1, evict_floor_s=0.2, place_wait_s=5)
         await proxy.start()
         try:
             held = await Tunnel.through(proxy, origin.port)
@@ -779,10 +1160,21 @@ async def test_closing_the_proxy_during_an_eviction_leaves_nothing_behind(
                 await sleep(0)
             for _ in range(ticks):
                 await sleep(0)
-            await wait_for(proxy.aclose(), 5)
-            await _until(lambda: not _proxy_tasks())
+            serving = list(proxy.sockets)  # every socket the proxy holds as the close begins
+            async with timeout(5):  # not `wait_for`, which gives the loop turns of its own
+                await proxy.aclose()
+            # Judged as `aclose` returns, and before anything is collected: every connection the
+            # proxy was serving is over, and each of their sockets is closed. The proxy under
+            # test keeps them all, so none can be closed for it by being forgotten.
+            assert _pipes() == [], "a tunnel's task outlived the close"
+            assert proxy.open_sockets(serving) == [], "a socket of the proxy's outlived the close"
             assert (proxy.held, proxy.waiting) == (0, 0)
             assert await held.rest() == b"", "the held tunnel was left open"
+            # Before Python 3.12 a connection accepted as the proxy closed can be handed to it
+            # as late as after `aclose` has returned. It must be closed there, unserved.
+            await _until(lambda: not _proxy_tasks())
+            await sleep(0)  # a socket closed in one turn of the loop is shut in the next
+            assert proxy.open_sockets() == [], "a connection handed over late was left open"
             try:
                 newcomer = await wait_for(dialling, 5)
             except OSError:  # closed before it could connect
@@ -791,9 +1183,8 @@ async def test_closing_the_proxy_during_an_eviction_leaves_nothing_behind(
             # listening socket in the turn before `Server.close()` is refused a transport by the
             # closed server, and the loop drops that error. No handler is ever called for it, so
             # the proxy never sees it and cannot close it; its socket stays open until it is
-            # collected. Collecting closes only what nothing refers to. A connection the proxy
-            # still held would be kept by its task and by the loop, and would stay open and fail
-            # the lines below.
+            # collected. Collecting is for that one connection only: every socket the proxy did
+            # see was judged above, while it was still referred to.
             gc.collect()
             if newcomer is not None:
                 await newcomer.rest()  # returns only once its socket is closed
@@ -808,13 +1199,14 @@ async def test_the_core_s_stats_count_what_a_full_proxy_holds_and_did() -> None:
     """`stats` (which ``/health`` answers with) shows places held, waiting, evicted, turned away.
 
     New test: the counters move only on a proxy under pressure, which no core row makes. The
-    core is never asked to fetch, so no browser is built.
+    core is never asked to fetch, so no browser is built. Its longest navigation budget is
+    scaled down with the proxy's floor, which the core would otherwise raise to it.
     """
     async with Upstream.serving("echo") as origin:
         proxy = EgressProxy(
             is_allowed=_ALLOW["local"], places=2, evict_floor_s=1.5, place_wait_s=0.5
         )
-        core = ServerCore(egress=proxy, config=CoreConfig(egress=True))
+        core = ServerCore(egress=proxy, config=CoreConfig(egress=True, max_timeout_ms=1500))
 
         def counts() -> tuple[int, ...]:
             stats = core.stats()
@@ -1017,10 +1409,10 @@ async def test_a_browser_cannot_reach_a_private_host_through_the_core(
         assert proxy.refusals == 0
 
 
-@pytest.mark.parametrize("op", ["fetch", "batch"])
+@pytest.mark.parametrize("op", ["fetch", "batch", "fetch_all"])
 @pytest.mark.parametrize("scheme", ["http", "https"])
 async def test_a_fetch_the_proxy_had_no_place_for_fails_as_that(
-    httpserver: HTTPServer, scheme: str, op: str
+    httpserver: HTTPServer, caplog: pytest.LogCaptureFixture, scheme: str, op: str
 ) -> None:
     """A real Chrome whose own connection is turned away fails the fetch as `EgressFull`.
 
@@ -1029,6 +1421,7 @@ async def test_a_fetch_the_proxy_had_no_place_for_fails_as_that(
     as the origin's answer, a browser fault or a timeout. The same URL with a place free is the
     control: over https that is the dead port's own failure, which is not the proxy being full.
     """
+    caplog.set_level(INFO, logger="onyxweb_server")
     httpserver.expect_request("/page").respond_with_data(
         "<html><body>PUBLIC_OK</body></html>", content_type="text/html"
     )
@@ -1054,17 +1447,21 @@ async def test_a_fetch_the_proxy_had_no_place_for_fails_as_that(
                 [outcome] = await core.batch([url], options)
             else:
                 with pytest.raises(Refused) as raised:
-                    await core.fetch(url, options)
+                    await getattr(core, op)(url, options)
                 outcome = raised.value
             took = monotonic() - began
             assert isinstance(outcome, EgressFull), repr(outcome)
             assert outcome.code == "egress_full"
             assert "egress proxy had no place for 127.0.0.1" in str(outcome)
+            assert "Fetch fewer pages at once" in str(outcome), "the failure names no way out"
             assert took < 15, f"{took:.1f}s: as slow as the page timing out"
             stats = core.stats()
             assert stats["failures"] == {"egress_full": 1}
             assert stats["egress_turned_away"] >= 1 and stats["egress_refusals"] == 0
             assert httpserver.log == [], "a connection the proxy turned away reached the origin"
+            if op != "batch":  # a batch's one line counts its URLs; it names no single failure
+                calls = [r.getMessage() for r in caplog.records if r.getMessage().startswith(op)]
+                assert any("egress_full" in line for line in calls), calls
 
             for tunnel in holding:
                 tunnel.writer.close()
@@ -1077,4 +1474,169 @@ async def test_a_fetch_the_proxy_had_no_place_for_fails_as_that(
                     await core.fetch(url, options)
                 assert "ERR_TUNNEL_CONNECTION_FAILED" in str(down.value)
         finally:
+            await core.aclose()
+
+
+class Gate:
+    """The proxy's outbound connections, with those to one port kept waiting until told to go.
+
+    A fetch whose connection waits here is in flight for as long as the test needs, holding its
+    place, while the test makes the proxy do something to another target.
+    """
+
+    def __init__(self) -> None:
+        self.port = 0  # connections to this port wait; none do while it is 0
+        self.arrived = Event()
+        self.go = Event()
+
+    async def __call__(self, host: str, port: int) -> tuple[StreamReader, StreamWriter]:
+        if port == self.port:
+            self.arrived.set()
+            await self.go.wait()
+        return await open_connection(host, port)
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """A fetch through a core's proxy, what the proxy does meanwhile, and what the fetch is called.
+
+    `expect` is ``page`` (the origin's own page comes back), ``egress_full``, or ``tunnel``: the
+    browser's own error for a tunnel that failed, which is neither of the proxy's two names.
+    """
+
+    expect: str
+    start: str = "/page"  # a path on the public origin, or ``down``: an https URL nothing serves
+    marked: str = ""  # the origin sends the proxy's own marker on its page: full, or refused
+    meanwhile: str = ""  # the proxy gives that answer to another target during the fetch
+    hop: str = ""  # the origin redirects to another port, over this scheme, with no place left
+
+
+_MARKED_STATUS = {"": 200, "full": 503, "refused": 403}
+VERDICTS: dict[str, Verdict] = {
+    # --- an origin cannot give the proxy's verdict ----------------------------------------------
+    # The marker is a response header, and the proxy relays an origin's headers as they are.
+    "a_page_its_origin_marked_full_is_that_page": Verdict("page", marked="full"),
+    "a_page_its_origin_marked_refused_is_that_page": Verdict("page", marked="refused"),
+    # Nor when the proxy really did give that answer in this time, to another target.
+    "a_page_marked_full_while_another_target_is_turned_away": Verdict(
+        "page", marked="full", meanwhile="full"
+    ),
+    "a_page_marked_refused_while_another_target_is_refused": Verdict(
+        "page", marked="refused", meanwhile="refused"
+    ),
+    # --- nor is a fetch named for what the proxy did to another one -----------------------------
+    # A host that is down fails its tunnel the way a full proxy does. Only the proxy's own
+    # account of this fetch's host tells them apart.
+    "a_host_that_is_down_while_another_target_is_turned_away": Verdict(
+        "tunnel", start="down", meanwhile="full"
+    ),
+    # --- a redirect to a target the proxy has no place for --------------------------------------
+    # Over http the proxy's own page comes back from the address it answered for, so it is named.
+    "a_redirect_over_http_to_a_target_turned_away": Verdict("egress_full", start="/go", hop="http"),
+    # Over https the browser reports a failed tunnel and not which host it was for. Naming it
+    # from anything else the proxy turned away could name the wrong fetch, so it is not named.
+    "a_redirect_over_https_to_a_target_turned_away": Verdict("tunnel", start="/go", hop="https"),
+    # Nor is it called a refusal because the proxy refused some other target in that time.
+    "a_redirect_over_https_to_a_target_turned_away_while_another_is_refused": Verdict(
+        "tunnel", start="/go", hop="https", meanwhile="refused"
+    ),
+}
+
+
+@pytest.mark.parametrize("op", ["fetch", "batch"])
+@pytest.mark.parametrize("name", list(VERDICTS))
+async def test_a_fetch_is_named_for_what_the_proxy_did_to_it_and_to_nothing_else(
+    httpserver: HTTPServer, name: str, op: str
+) -> None:
+    """The proxy's two names go to the fetch the proxy stopped, and to no other.
+
+    New table: ``ATTACKS`` is what a page may reach, and this is what a failure is called. A
+    real Chrome runs each row, because only it shows what a marked page, a failed tunnel and a
+    redirect become. Where a row needs the proxy busy with another target, the fetch's own
+    connection is kept waiting at the proxy (`Gate`) until that is done. Every row then checks
+    that the proxy did what the row says, so no row passes for want of the pressure it is about.
+    """
+    row = VERDICTS[name]
+    marker = {"X-Onyxweb-Egress": row.marked} if row.marked else {}
+    httpserver.expect_request("/page").respond_with_data(
+        "<html><body>THE_ORIGIN_S_OWN_PAGE</body></html>",
+        status=_MARKED_STATUS[row.marked],
+        headers=marker,
+        content_type="text/html",
+    )
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        closed = sock.getsockname()[1]
+    onward = f"{row.hop}://127.0.0.1:{closed}/onward"
+    httpserver.expect_request("/go").respond_with_data("", status=302, headers={"Location": onward})
+    # By IP: `localhost` also resolves to ::1, which the test's allow rule refuses.
+    public = f"http://127.0.0.1:{httpserver.port}"
+    url = f"https://127.0.0.1:{closed}/" if row.start == "down" else public + row.start
+    gate = Gate()
+    async with Upstream.serving("echo") as elsewhere:
+        proxy = EgressProxy(
+            is_allowed=_ALLOW["reachable"], connect=gate, places=3, place_wait_s=1.0
+        )
+        core = ServerCore(
+            egress=proxy,
+            url_guard=lambda url: None,
+            config=CoreConfig(egress=True, concurrency=1),
+        )
+        options = FetchOptions(engine="shell")
+        outcome: Any
+        fetching: Task[Any] | None = None
+        try:
+            await proxy.start()
+            if row.meanwhile or row.hop:
+                gate.port = closed if row.start == "down" else httpserver.port
+            since = monotonic()
+            call = core.batch([url], options) if op == "batch" else core.fetch(url, options)
+            fetching = create_task(call)
+            kept: list[Tunnel] = []
+            if gate.port:
+                await wait_for(gate.arrived.wait(), 20)  # the fetch is at the proxy, and waits
+            if row.meanwhile == "refused":
+                kept.append(await (await Tunnel.dial(proxy, 9, host="127.0.0.2")).answered())
+                assert (kept[-1].status, proxy.refusals) == (403, 1), kept[-1].head
+            if row.meanwhile == "full" or row.hop:
+                while proxy.held < proxy.places:  # every place the fetch does not hold itself
+                    kept.append(await Tunnel.through(proxy, elsewhere.port))
+            if row.meanwhile == "full":
+                kept.append(await (await Tunnel.dial(proxy, elsewhere.port)).answered())
+                assert (kept[-1].status, proxy.turned_away) == (503, 1), kept[-1].head
+            if row.hop:
+                # One connection waits ahead of the browser's next, so the place the first leg
+                # of the redirect gives back is taken before the browser asks for the second.
+                kept.append(await Tunnel.dial(proxy, elsewhere.port))
+                await _until(lambda: proxy.waiting == 1)
+            gate.go.set()
+            try:
+                outcome = await wait_for(fetching, 40)
+            except (Refused, OnyxwebError) as failure:
+                outcome = failure
+            if op == "batch" and isinstance(outcome, list):
+                [outcome] = outcome
+
+            if row.hop:
+                assert proxy.answered("full", onward, since), "the redirect's target got a place"
+            if row.meanwhile:
+                assert not proxy.answered(row.meanwhile, url, since), "the fetch's own host got it"
+            if row.expect == "page":
+                assert not isinstance(outcome, Exception), repr(outcome)
+                assert outcome.status_code == _MARKED_STATUS[row.marked]
+                assert "THE_ORIGIN_S_OWN_PAGE" in outcome.html
+                assert core.stats()["failures"] == {}
+            elif row.expect == "egress_full":
+                assert isinstance(outcome, EgressFull), repr(outcome)
+                assert core.stats()["failures"] == {"egress_full": 1}
+            else:
+                assert isinstance(outcome, OnyxwebError), repr(outcome)
+                assert not isinstance(outcome, Refused)
+                assert "ERR_TUNNEL_CONNECTION_FAILED" in str(outcome)
+                assert set(core.stats()["failures"]).isdisjoint({"egress_full", "refused_url"})
+        finally:
+            gate.go.set()
+            if fetching is not None and not fetching.done():  # a line above failed first
+                fetching.cancel()
+                await gather(fetching, return_exceptions=True)
             await core.aclose()

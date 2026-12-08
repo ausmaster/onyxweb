@@ -61,7 +61,7 @@ Both front-ends share one core, so they refuse the same things. `ONYXWEB_SERVER_
 | `MAX_PAGE_BYTES` | 20971520 | largest page, image or selection one call may return |
 | `MAX_BATCH` | 50 | URLs in one batch |
 | `MAX_WAIT_MS` | 30000 | longest settle after the page loads |
-| `MAX_TIMEOUT_MS` | 60000 | longest navigation budget |
+| `MAX_TIMEOUT_MS` | 60000 | longest navigation budget, and how long the egress proxy keeps a silent tunnel (30 s at least) |
 | `QUEUE_MS` | 10000 | longest a request waits for a free tab, then `queue_timeout` |
 | `CONCURRENCY` | 4 | tabs per engine |
 | `MAX_SESSIONS` | 16 | sessions held at once; each one leases a tab |
@@ -72,17 +72,25 @@ A caller may set only `engine`, `wait_ms`, `timeout_ms`, `wait_until`, extra hea
 
 The browser reaches the network through a proxy the server runs on 127.0.0.1. It resolves every host itself, refuses the request unless every answer is a public address, and connects to the address it checked. So a redirect, a rebinding host, or a page's own script cannot reach a private, loopback or link-local address. A proxy carries only TCP, so the browser is also told to send no UDP it cannot proxy: a page's WebRTC cannot go around the proxy either. A full Chrome opens one connection to `www.google.com` per tab when it starts. The proxy allows it, since the address is public. A refused navigation is refused like a private URL: a 400 over HTTP, a tool error over MCP. A screenshot of a refused plain-HTTP page shows the proxy's refusal text, because an image carries no status. The proxy adds no authentication of its own: it listens on loopback only, and it can reach only public addresses.
 
+The proxy marks its own answers with an `X-Onyxweb-Egress` header, and an origin can send that header on a page of its own. So the server never goes by the header alone: it asks the proxy whether it gave that answer for that host. A page that only carries the marker comes back as the page it is.
+
 The proxy serves 256 connections at once, and a browser keeps the connections of pages it has left, for reuse. On a busy server those places fill with tunnels that carry nothing. What the proxy does then:
 
-- **It makes room.** A connection that finds no place free closes the tunnel that has been silent longest and takes its place.
-- **It never closes a tunnel silent for less than 30 s.** The proxy cannot tell a tunnel that waits on a slow answer from an idle one, and a fetch waits 30 s for its page by default.
-- **It says when it cannot.** A connection waits up to 10 s for a place. Then it is turned away, and a fetch whose own connection that was fails as `egress_full`: a 503 over HTTP, a tool error over MCP. That fetch is never left to time out as if the page were slow.
+- **It makes room.** A connection that finds no place free closes the tunnel that has been silent longest. The place that frees goes to the connection that has waited longest: the newcomer itself, unless others were waiting before it.
+- **It never closes a tunnel a fetch may still be waiting on.** The proxy cannot tell a tunnel that waits on a slow answer from an idle one, so it keeps every tunnel until it has been silent for the longest navigation budget: `MAX_TIMEOUT_MS`, 60 s by default, and never less than 30 s. A lower `MAX_TIMEOUT_MS` lets places be used again sooner, so a busy server turns fewer connections away; a higher one protects slower pages.
+- **It says when it cannot.** A connection waits up to 10 s for a place. Then it is turned away, and a fetch whose own connection that was fails as `egress_full`: a 503 over HTTP, a tool error over MCP. The connection is the fetch's own when it goes to the host and port of its URL, however the host is spelled (case, a trailing dot, an international name), or to where a plain-http redirect led.
 - **It counts.** `/health` shows `egress_places`, how many are held (`egress_held`), connections waiting for one (`egress_waiting`), tunnels closed to make room (`egress_evictions`) and connections turned away (`egress_turned_away`).
 
-Two limits to know:
+Limits to know:
 
 - **A page's own request can be turned away too.** The page then loads without that image, script or data, and the fetch succeeds. Only `egress_turned_away` and the log (`egress full: turned away host:port`) show it.
-- **256 places are what 4 tabs can fill.** A full-engine tab holds up to 64 connections of its own, and a shell tab 32 (measured on Chrome 148). With more tabs than that fetching without pause, tunnels younger than 30 s hold every place. Each new connection then waits, up to 10 s, so pages slow down, and a page that waits several times can run out of its own time and fail as `navigation_timeout` with nothing turned away. `egress_waiting` above zero and `egress_turned_away` rising are the signs: fetch fewer at once.
+- **Some fetches a full proxy stops are not named `egress_full`.** The counters and the log still show each of them.
+  - With `timeout_ms` under 10 s the fetch's own time runs out while its connection still waits, and it fails as `navigation_timeout`.
+  - A redirect over https to another host or port that is turned away fails as the browser's own error (`cdp`, a 502). The browser reports a failed tunnel and not which host it was for, and the server does not guess: naming it from any other connection the proxy turned away could name a fetch for what happened to another.
+  - For the same reason an https redirect to a private address is reported as the browser's error, not `refused_url`, when the proxy turned connections away during that fetch. The address is not reached either way.
+  - A few international names are spelled differently by the browser than by the comparison (a name with `ß` is one). Over https a fetch of such a host that is turned away fails as the browser's error.
+- **A page can use up places. It cannot get around the address check.** A page that keeps opening connections makes other fetches' connections wait and be turned away, and has their idle tunnels closed. Every one of its connections still passes the same check. The number of connections waiting is not capped (each waits 10 s at most), and a name lookup that hangs holds its place until the resolver gives up.
+- **256 places are what 4 tabs can fill.** A full-engine tab holds up to 64 connections of its own, and a shell tab 32 (measured on Chrome 148). With more tabs than that fetching without pause, tunnels too young to close hold every place. Each new connection then waits, up to 10 s, so pages slow down, and a page that waits several times can run out of its own time and fail as `navigation_timeout` with nothing turned away. `egress_waiting` above zero and `egress_turned_away` rising are the signs: fetch fewer at once, or lower `MAX_TIMEOUT_MS`.
 
 ## Sessions
 

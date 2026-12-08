@@ -584,28 +584,48 @@ class ClientPool:
 class _EgressWatch:
     """What the egress proxy did to a navigation since this watch was taken.
 
-    A refused plain-HTTP navigation comes back as the proxy's own marked 403; a refused HTTPS
-    one only as a tunnel failure, which any broken connection also gives, so that counts only
-    when the proxy has refused something in the meantime. A proxy with no place answers the
-    same two ways, and is told apart by `full`.
+    The proxy answers a plain-HTTP request it refuses, or has no place for, with a marked page
+    of its own. An origin can send the same marker, so a page counts as the proxy's only when
+    the proxy says it gave that answer for the page's own host in this time.
+
+    An HTTPS navigation the proxy stops comes back only as a tunnel failure, which a host that
+    is down gives as well, and the browser does not say which host of a redirect it failed at.
+    So it is the proxy being full only when the proxy turned away the URL's own host. It is a
+    refusal when the proxy refused that host, or when it refused something in this time and
+    turned nothing away: a full proxy fails a tunnel the same way, and the two are then not
+    told apart.
     """
 
     def __init__(self, proxy: EgressProxy | None) -> None:
         self._proxy = proxy
-        self._before = proxy.refusals if proxy is not None else 0
+        self._refusals = proxy.refusals if proxy is not None else 0
+        self._turned_away = proxy.turned_away if proxy is not None else 0
         self._since = monotonic()
 
-    def refused(self, item: object) -> bool:
+    def _page(self, marker: str, page: RenderResult) -> bool:
+        """Whether `page` is the proxy's own answer `marker`, by the proxy's account too."""
+        return (
+            self._proxy is not None
+            and page.headers.get(REFUSED_HEADER) == marker
+            and self._proxy.answered(marker, page.final_url, self._since)
+        )
+
+    def _closed_to(self, item: object) -> EgressProxy | None:
+        """The proxy, when `item` is a tunnel it would not open, whatever its reason."""
+        if isinstance(item, onyxweb.OnyxwebError) and "ERR_TUNNEL_CONNECTION_FAILED" in str(item):
+            return self._proxy
+        return None
+
+    def refused(self, url: str, item: object) -> bool:
         """Whether the proxy refused the navigation behind `item`, a result or an error."""
         if isinstance(item, FetchResult):
             item = item.html
         if isinstance(item, RenderResult):
-            return item.headers.get(REFUSED_HEADER) == "refused"
-        return (
-            isinstance(item, onyxweb.OnyxwebError)
-            and self._proxy is not None
-            and self._proxy.refusals > self._before
-            and "ERR_TUNNEL_CONNECTION_FAILED" in str(item)
+            return self._page("refused", item)
+        proxy = self._closed_to(item)
+        return proxy is not None and (
+            proxy.answered("refused", url, self._since)
+            or (proxy.refusals > self._refusals and proxy.turned_away == self._turned_away)
         )
 
     @staticmethod
@@ -617,28 +637,13 @@ class _EgressWatch:
         )
 
     def full(self, url: str, item: object) -> bool:
-        """Whether the proxy had no place for the navigation behind `item`, a result or an error.
-
-        A plain-HTTP navigation comes back as the proxy's own marked 503. An HTTPS one comes back
-        as a tunnel failure, as a refusal or a host that is down does, so it counts only when the
-        proxy turned away a connection to this URL's own host since the watch was taken.
-        """
+        """Whether the proxy had no place for the navigation behind `item`, a result or an error."""
         if isinstance(item, FetchResult):
             item = item.html
         if isinstance(item, RenderResult):
-            return item.headers.get(REFUSED_HEADER) == "full"
-        if (
-            not isinstance(item, onyxweb.OnyxwebError)
-            or self._proxy is None
-            or "ERR_TUNNEL_CONNECTION_FAILED" not in str(item)
-        ):
-            return False
-        try:
-            parts = urlsplit(url)
-            port = parts.port or (80 if parts.scheme == "http" else 443)
-        except ValueError:
-            return False
-        return self._proxy.full_for(parts.hostname or "", port, self._since)
+            return self._page("full", item)
+        proxy = self._closed_to(item)
+        return proxy is not None and proxy.answered("full", url, self._since)
 
     @staticmethod
     def fullness(url: str) -> EgressFull:
@@ -813,6 +818,7 @@ class ServerCore:
             config: The limits. Default: `CoreConfig.from_env()`.
             egress: The proxy the default browser clients are pointed at. Default: a public-only
                 one when `config.egress` is on. A `make_client` of your own is not proxied.
+                Its `evict_floor_s` is raised to `config.max_timeout_ms` when that is longer.
         """
         config = config or CoreConfig.from_env()
         if max_pages is not None:
@@ -825,6 +831,12 @@ class ServerCore:
         if egress is None and config.egress and make_client is None:
             egress = EgressProxy()
         self._egress = egress if make_client is None else None
+        if self._egress is not None:
+            # The proxy closes a silent tunnel to make room, and a tunnel waiting on a slow answer
+            # is silent. None may be closed while a fetch can still be waiting on it, so its floor
+            # is at least the longest navigation budget a caller may ask for.
+            longest = config.max_timeout_ms / 1000
+            self._egress.evict_floor_s = max(self._egress.evict_floor_s, longest)
         self._pool = ClientPool(make_client, config, self._egress)
         self._retries = 0
         # Session id -> the tab it holds. A session leases a tab from the pool for as long as it
@@ -1089,7 +1101,7 @@ class ServerCore:
                 item = refusal if refusal is not None else next(pending)
                 if watch.full(url, item):
                     item = watch.fullness(url)
-                results.append(watch.refusal(url) if watch.refused(item) else item)
+                results.append(watch.refusal(url) if watch.refused(url, item) else item)
             if views is None:
                 return call.done(results)
             return call.done(await to_thread(_select_each, results, views))
@@ -1164,12 +1176,12 @@ class ServerCore:
         except onyxweb.OnyxwebError as err:
             if watch.full(url, err):
                 raise watch.fullness(url) from err
-            if watch.refused(err):
+            if watch.refused(url, err):
                 raise watch.refusal(url) from err
             raise
         if watch.full(url, result):
             raise watch.fullness(url)
-        if watch.refused(result):
+        if watch.refused(url, result):
             raise watch.refusal(url)
         return result
 

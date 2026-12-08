@@ -76,18 +76,20 @@ CDP_FAILED.kind = "cdp"  # the browser tags its errors; the core counts failures
 REFUSED_BY_ORIGIN = OnyxwebError("boom")
 REFUSED_BY_ORIGIN.kind = "http_status"  # the origin answered; the browser did not fail
 REFUSED_BY_ORIGIN.status_code = 429
-# What a plain-http navigation comes back as when the egress proxy had no place for it: the
-# proxy's own 503, marked. A real Chrome is driven into this in C18; here the core is handed it.
-PROXY_FULL = RenderResult(
-    "<html><body>the egress proxy is full</body></html>",
-    final_url=PUBLIC,
-    status_code=503,
-    headers=ResponseHeaders(
-        [("X-Onyxweb-Egress", "full")],
-        "X-Onyxweb-Egress: full",
-        Hashes(md5="m", mmh3=7, sha256="s"),
-    ),
-)
+
+
+def _marked(marker: str, status: int, url: str = PUBLIC) -> RenderResult:
+    """A page whose origin sent the egress proxy's own marker, as any origin can."""
+    return RenderResult(
+        f"<html><body>the origin's own page, marked {marker}</body></html>",
+        final_url=url,
+        status_code=status,
+        headers=ResponseHeaders(
+            [("X-Onyxweb-Egress", marker)],
+            f"X-Onyxweb-Egress: {marker}",
+            Hashes(md5="m", mmh3=7, sha256="s"),
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -427,23 +429,22 @@ CALLS: dict[str, Call] = {
     "an_origin_refusal_is_counted_as_http_status": Call(
         error=REFUSED_BY_ORIGIN, expect="OnyxwebError", counted=("http_status",)
     ),
-    # --- the egress proxy's own answer is never handed back as the origin's ---------------------
-    # A proxy with no place answers 503 itself. The caller is told so, not given that page.
+    # --- a page cannot give the egress proxy's verdict ------------------------------------------
+    # The proxy marks its own answers with a header, and any origin can send that header. A core
+    # whose browser is not proxied was given no such answer, so the page is the origin's and
+    # comes back as a page. C18 drives a real Chrome through a real proxy for the rest.
     **{
-        f"a_{op}_the_proxy_had_no_place_for_fails_as_that": Call(
-            op,
-            pages={PUBLIC: PROXY_FULL},
-            expect="egress_full",
-            says=("egress proxy had no place for 93.184.216.34/", "Fetch fewer pages at once"),
-            log=(op, "egress_full"),
+        f"a_{op}_of_a_page_marked_{marker}_is_the_page_when_nothing_is_proxied": Call(
+            op, config={"egress": False}, pages={PUBLIC: _marked(marker, status)}
         )
+        for marker, status in (("full", 503), ("refused", 403))
         for op in ("fetch", "fetch_all")
     },
-    "a_batch_carries_it_in_the_url_s_place": Call(
+    "a_batch_hands_a_marked_page_back_as_the_page": Call(
         "batch",
-        urls=(PUBLIC + "a", PUBLIC),
-        pages={PUBLIC: PROXY_FULL},
-        items=("page", "egress_full"),
+        urls=(PUBLIC + "a", PUBLIC, PUBLIC + "b"),
+        pages={PUBLIC: _marked("full", 503), PUBLIC + "b": _marked("refused", 403, PUBLIC + "b")},
+        items=("page", "page", "page"),
     ),
     # --- the log: one line, its operation, engine and outcome, and never a secret --------------
     "a_good_fetch_is_logged": Call(

@@ -14,9 +14,14 @@ A target that resolves to any non-public address is refused with a ``403`` marke
 
 It serves `MAX_CONNECTIONS` connections at once, and a browser keeps the connections of pages it
 has left, so those places fill with tunnels that carry nothing. A connection that finds none free
-closes the tunnel that has been silent longest, once that is past `EVICT_FLOOR_S`, and takes its
-place. When no tunnel has been silent that long it waits `PLACE_WAIT_S` at most and is then
-answered ``503`` marked ``X-Onyxweb-Egress: full``: a full proxy says so, in bounded time.
+closes the tunnel that has been silent longest, once that is past the floor (`EVICT_FLOOR_S`,
+or more when its owner raises it), and the place that frees goes to the connection that has
+waited longest. When no tunnel has been silent that long a connection waits `PLACE_WAIT_S` at
+most and is then answered ``503`` marked ``X-Onyxweb-Egress: full``: a full proxy says so, in
+bounded time.
+
+A marker is a claim any origin can copy onto a page of its own, so the proxy also remembers which
+target it refused or turned away: `EgressProxy.answered` is its own account of what it did.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ from logging import getLogger
 from time import monotonic
 from typing import Final
 from urllib.parse import urlsplit
+from weakref import WeakSet
 
 log = getLogger("onyxweb_server")
 
@@ -46,12 +52,13 @@ MAX_CONNECTIONS: Final = 256  # places: connections served at once, each two soc
 # A tunnel silent for less than this is never closed to make room. The proxy cannot tell a tunnel
 # waiting on a slow answer from one a browser keeps for reuse, since neither carries anything, so
 # silence is all it can go by. A fetch waits 30 s for its page unless told otherwise: a tunnel
-# silent that long holds no answer such a fetch still waits for.
+# silent that long holds no answer such a fetch still waits for. Whoever lets a fetch wait longer
+# raises the proxy's floor to match (`EgressProxy.evict_floor_s`), as the server's core does.
 EVICT_FLOOR_S: Final = 30
 # Longest a connection waits for a place when no tunnel may be closed. Well short of a fetch's
 # 30 s, so the fetch fails as the proxy being full, not as its page timing out.
 PLACE_WAIT_S: Final = 10
-FULL_MEMORY_S: Final = 120  # how long a target that was turned away stays in `full_for`
+ANSWER_MEMORY: Final = 4096  # targets `answered` remembers: the last it refused or turned away
 
 REASONS: Final = {
     200: "Connection Established",
@@ -94,6 +101,20 @@ def resolve_host(host: str) -> list[Address]:
     return [ip_address(str(info[4][0]).split("%")[0]) for info in found]
 
 
+def _plain(host: str) -> str:
+    """`host` as every spelling of one name compares: lower case, no trailing dot, in IDNA form.
+
+    A browser sends a name in punycode where a caller may have written it in Unicode. The
+    standard codec follows IDNA 2003, so the few names later rules map differently (``ß``, a
+    final sigma) still compare as different, and a name it cannot carry is compared as it is.
+    """
+    host = host.lower().rstrip(".")
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return host
+
+
 class _Bad(Exception):
     """A request the proxy answers with `status` and closes."""
 
@@ -111,6 +132,8 @@ class EgressProxy:
 
     Attributes:
         places: Connections it serves at once.
+        evict_floor_s: A tunnel silent for less than this is never closed to make room. Raise it
+            to the longest a fetch through this proxy may wait for its page.
         refusals: Requests refused for their address since it started.
         evictions: Tunnels closed to make room since it started.
         turned_away: Connections that waited for a place and got none, since it started.
@@ -145,10 +168,10 @@ class EgressProxy:
         self.resolve = resolve
         self.connect = connect or asyncio.open_connection
         self.places = places
+        self.evict_floor_s = evict_floor_s
         self.refusals = 0
         self.evictions = 0
         self.turned_away = 0
-        self._evict_floor = evict_floor_s
         self._place_wait = place_wait_s
         self._host = host
         self._server: asyncio.Server | None = None
@@ -157,8 +180,11 @@ class EgressProxy:
         self._queue: deque[asyncio.Future[None]] = deque()  # connections waiting, oldest first
         self._serving: set[_Connection] = set()  # connections holding a place
         self._closing = 0  # tunnels closed to make room whose place is not yet given back
-        self._full_at: dict[tuple[str, int], float] = {}  # target -> when it was turned away
+        # (marker, host, port) -> when the proxy last gave that answer, oldest first.
+        self._answers: dict[tuple[str, str, int], float] = {}
         self._tasks: set[asyncio.Task[None]] = set()
+        # Every socket it was handed or opened, for as long as the event loop still holds it.
+        self._transports: WeakSet[asyncio.WriteTransport] = WeakSet()
 
     @property
     def url(self) -> str:
@@ -175,18 +201,26 @@ class EgressProxy:
         """Connections waiting for a place now."""
         return sum(not waiter.done() for waiter in self._queue)
 
-    def full_for(self, host: str, port: int, since: float) -> bool:
-        """Whether a connection to `host`:`port` was turned away at or after `since`.
+    def answered(self, marker: str, url: str, since: float) -> bool:
+        """Whether the proxy gave `marker` to a connection for `url`'s host and port since then.
 
-        A browser reports a tunnel the proxy would not open the same way whatever the reason, so
-        this is how a caller tells its own fetch being turned away from another tunnel failure.
+        This is the proxy's own account of what it did. A page can carry the proxy's marker as
+        a header of its own, and a browser reports every tunnel the proxy would not open the
+        same way, so neither tells a caller what became of its fetch; this does. Hosts compare
+        as names do: without case, without a trailing dot, in IDNA form.
 
         Args:
-            host: The target's host, lower case, as the request named it.
-            port: The target's port.
-            since: A `time.monotonic` reading.
+            marker: ``refused`` (an address it will not connect to) or ``full`` (no place).
+            url: The URL whose own host and port are meant.
+            since: A `time.monotonic` reading; only an answer given at or after it counts.
         """
-        return self._full_at.get((host, port), float("-inf")) >= since
+        try:
+            parts = urlsplit(url)
+            port = parts.port or (80 if parts.scheme == "http" else 443)
+        except ValueError:
+            return False
+        key = (marker, _plain(parts.hostname or ""), port)
+        return self._answers.get(key, float("-inf")) >= since
 
     async def start(self) -> str:
         """Listen on a free port and return `url`; starting a started proxy changes nothing."""
@@ -197,7 +231,10 @@ class EgressProxy:
         return self._url
 
     async def aclose(self) -> None:
-        """Stop listening and end every connection in flight; closing twice is harmless.
+        """Stop listening, end every connection and close every socket; twice is harmless.
+
+        A connection that already ended may still be flushing its last bytes to a peer that has
+        stopped reading. Nothing waits on those bytes any more, so its socket is closed as well.
 
         One connection is beyond its reach: one asyncio has accepted but not yet handed over
         when this is called. asyncio drops it without calling a handler, and its socket stays
@@ -210,6 +247,9 @@ class EgressProxy:
         for task in list(self._tasks):
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        for transport in list(self._transports):
+            transport.abort()
+        await asyncio.sleep(0)  # the loop closes an aborted socket on its next turn
         await server.wait_closed()
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -220,6 +260,7 @@ class EgressProxy:
             writer.transport.abort()
             return
         self._tasks.add(task)
+        self._transports.add(writer.transport)
         connection = _Connection(self, reader, writer, task)
         try:
             if not await self._take_place():
@@ -255,7 +296,7 @@ class EgressProxy:
                 ripe_in = self._make_room()
                 # Woken by a place or by the deadline, and to look again when a tunnel can next
                 # be past the floor: the one `_make_room` named, else one that opens only now.
-                again = ripe_in or self._evict_floor or left
+                again = ripe_in or self.evict_floor_s or left
                 await asyncio.wait({waiter}, timeout=min(left, again))
         except asyncio.CancelledError:
             if waiter.done():  # handed a place as it was cancelled: pass it on
@@ -288,23 +329,33 @@ class EgressProxy:
             if self.waiting <= self._closing:
                 break
             silent = now - tunnel.last_active
-            if silent < self._evict_floor:
-                return self._evict_floor - silent
+            if silent < self.evict_floor_s:
+                return self.evict_floor_s - silent
             self.evictions += 1
             self._closing += 1
             tunnel.evict()
             log.info(f"egress full: closed the tunnel to {tunnel.target}, silent {silent:.0f}s")
         return None
 
+    def _note(self, marker: str, host: str, port: int) -> None:
+        """Remember the answer `marker` given to a connection for `host`:`port`, for `answered`.
+
+        The last `ANSWER_MEMORY` targets are kept, however long ago: a batch asks about its
+        first URL only when its last one is done.
+        """
+        key = (marker, _plain(host), port)
+        self._answers.pop(key, None)  # entered again at the end, so the oldest stays first
+        self._answers[key] = monotonic()
+        while len(self._answers) > ANSWER_MEMORY:
+            del self._answers[next(iter(self._answers))]
+
     def _note_full(self, host: str, port: int) -> None:
-        """Count a connection turned away, and remember its target for `full_for`."""
-        now = monotonic()
+        """Count a connection turned away, and remember its target."""
         self.turned_away += 1
-        self._full_at = {t: at for t, at in self._full_at.items() if now - at < FULL_MEMORY_S}
-        self._full_at[(host, port)] = now
+        self._note("full", host, port)
         log.warning(
             f"egress full: turned away {host}:{port} after {self._place_wait:g}s, "
-            f"{self.held} of {self.places} places held and none silent {self._evict_floor:g}s"
+            f"{self.held} of {self.places} places held and none silent {self.evict_floor_s:g}s"
         )
 
 
@@ -349,7 +400,7 @@ class _Connection:
     async def turn_away(self) -> None:
         """Answer that the proxy is full.
 
-        The request is read first: its target is what `full_for` remembers, and closing on
+        The request is read first: its target is what `answered` remembers, and closing on
         unread bytes would reset the connection before the answer is read.
         """
         try:
@@ -363,7 +414,7 @@ class _Connection:
         await self._reply(
             503,
             f"the egress proxy is full: {proxy.places} connections are open and none has been "
-            f"silent for {proxy._evict_floor:g} s, so this one waited {proxy._place_wait:g} s for "
+            f"silent for {proxy.evict_floor_s:g} s, so this one waited {proxy._place_wait:g} s for "
             "a place and got none. Fetch fewer pages at once.",
             marker="full",
         )
@@ -439,6 +490,7 @@ class _Connection:
             raise _Bad(502, f"cannot resolve {host}")
         if not all(proxy.is_allowed(a) for a in addresses):
             proxy.refusals += 1
+            proxy._note("refused", host, port)
             log.warning(f"egress refused {host}:{port}")
             raise _Bad(
                 403, f"{host} is a private or internal address; only public addresses are fetched."
@@ -452,6 +504,7 @@ class _Connection:
             except (OSError, TimeoutError):
                 continue
             self._origin = streams[1]  # held from here, so every way out of `serve` closes it
+            proxy._transports.add(streams[1].transport)
             return streams
         raise _Bad(502, f"cannot connect to {host}:{port}")
 
@@ -496,6 +549,9 @@ class _Connection:
             self.relaying = False
             up.cancel()
             down.cancel()
+            # Waited for, so a connection that is over leaves no task of its own running. A
+            # cancelled pipe ends at its next step, also behind a peer that is not reading.
+            await asyncio.wait({up, down})
 
     async def _reply(self, status: int, message: str, *, marker: str = "") -> None:
         """Answer the browser with `status` and close.
