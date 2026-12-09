@@ -122,26 +122,28 @@ def test_a_public_bind_needs_a_token(
         assert "ONYXWEB_SERVER_TOKEN" in err and host in err
 
 
-# Command, hard open-file limit -> whether the server starts. The soft limit is 1024, and the
-# 640 places of 10 tabs need 1856 open files.
-LIMITED: Final[dict[str, tuple[str, int, bool]]] = {
-    "mcp_under_a_hard_limit_too_low": ("mcp", 1855, False),
-    "http_under_a_hard_limit_too_low": ("http", 1855, False),
-    "mcp_with_room_to_raise_its_limit": ("mcp", 1856, True),
-    "http_with_room_to_raise_its_limit": ("http", 1856, True),
+Start = tuple[str, int, int]  # command, hard open-file limit, exit code
+
+# Command, hard open-file limit -> exit code. The soft limit is 1024, and the 640 places of
+# 10 tabs need 1856 open files.
+LIMITED: Final[dict[str, Start]] = {
+    "mcp_under_a_hard_limit_too_low": ("mcp", 1855, 1),
+    "http_under_a_hard_limit_too_low": ("http", 1855, 1),
+    "mcp_with_room_to_raise_its_limit": ("mcp", 1856, 0),
+    "http_with_room_to_raise_its_limit": ("http", 1856, 0),
 }
 
 
 @pytest.mark.parametrize("name", list(LIMITED))
 def test_open_file_limit(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], name: str
+    monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], name: str
 ) -> None:
     """A server that may not open the files its egress proxy needs says so, and exits 1.
 
     It stands alone because the limit is the process's own: it is replaced here, and each
     front-end's ``run`` with it. ``SERVER_COMMANDS`` drives arguments only.
     """
-    command, hard, starts = LIMITED[name]
+    command, hard, code = LIMITED[name]
     started: list[object] = []
     raised: list[tuple[int, int]] = []
 
@@ -155,12 +157,13 @@ def test_open_file_limit(
     )
     monkeypatch.setattr(uvicorn, "run", lambda app, **_kw: started.append(app))
     monkeypatch.setattr(FastMCP, "run", run_mcp)
-    code = server_main([command])
-    captured = capsys.readouterr()
-    if starts:
-        assert (code, len(started), raised) == (0, 1, [(1856, hard)]), captured.err
+    exited = server_main([command])
+    captured = capfd.readouterr()
+    assert exited == code, captured.err
+    if code == 0:
+        assert (len(started), raised) == (1, [(1856, hard)]), captured.err
         return
-    assert (code, started, raised, captured.out) == (1, [], [], "")
+    assert (started, raised, captured.out) == ([], [], "")
     assert captured.err.startswith(
         "onyxweb-server: the egress proxy's 640 places need 1856 open files"
     )

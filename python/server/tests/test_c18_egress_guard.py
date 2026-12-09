@@ -1702,7 +1702,7 @@ async def test_full_fetch(
             config=CoreConfig(egress=True, concurrency=1),
         )
         options = FetchOptions(engine="shell")
-        outcome: Any
+        outcome: object
         try:
             await proxy.start()
             holding = [await Tunnel.through(proxy, origin.port) for _ in range(proxy.places)]
@@ -1851,8 +1851,8 @@ async def test_verdicts(httpserver: HTTPServer, name: str, op: Literal["fetch", 
         )
         options = FetchOptions(engine="shell")
         pressure = Pressure(proxy, elsewhere.port)
-        outcome: Any
-        fetching: Task[Any] | None = None
+        outcome: object
+        fetching: Task[object] | None = None
         try:
             await proxy.start()
             since = monotonic()

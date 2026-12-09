@@ -447,8 +447,8 @@ class _Connection:
             # read completes, and the connection would then outlive the proxy's close.
             async with timeout(HEAD_TIMEOUT_S):
                 raw = await self._reader.readuntil(b"\r\n\r\n")
-        except LimitOverrunError as lo:
-            raise _Bad(431, "the request head is too long") from lo
+        except LimitOverrunError as loe:
+            raise _Bad(431, "the request head is too long") from loe
         except (IncompleteReadError, TimeoutError) as err:
             raise _Bad(400, "the request head never finished") from err
         lines = raw.decode("latin-1").split("\r\n")
