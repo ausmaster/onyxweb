@@ -42,6 +42,7 @@ from ipaddress import ip_address
 from logging import DEBUG, INFO
 from threading import Thread
 from time import monotonic
+from tracemalloc import get_traced_memory, start as start_tracing, stop as stop_tracing
 from typing import Any, Final, Literal, ParamSpec, Self
 
 import pytest
@@ -55,7 +56,14 @@ from onyxweb_server.core import (
     ServerCore,
     check_url,
 )
-from onyxweb_server.egress import EVICT_FLOOR_S, Address, EgressProxy, Verdict, is_public
+from onyxweb_server.egress import (
+    EVICT_FLOOR_S,
+    Address,
+    EgressProxy,
+    Verdict,
+    Verdicts,
+    is_public,
+)
 from pytest_httpserver import HTTPServer
 
 if sys.platform != "win32":  # Windows has no open-file limit, nor `resource` to read one with
@@ -1141,7 +1149,7 @@ async def test_verdict_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     `test_spellings` asks about a single verdict. This is the memory itself, cut to 3 other
     targets so that 4 fill it. The verdict for the fetch's own URL stays however many come
     after it. Nothing is dropped for its age: a batch asks about its first URL only once its
-    last is done, however long that took. A closed set takes no more verdicts.
+    last is done, however long that took. A closed set answers no: what it held is the proxy's.
     """
     monkeypatch.setattr("onyxweb_server.egress.VERDICT_MEMORY", 3)
     proxy = EgressProxy()
@@ -1166,12 +1174,73 @@ async def test_verdict_memory(monkeypatch: pytest.MonkeyPatch) -> None:
         await refuse(4)
         assert remembered() == [1, 3, 4, 9], "the memory did not let go of its oldest verdict"
         verdicts.close()
+        assert remembered() == [], "a closed set still answers"
         await refuse(2)
-        assert remembered() == [1, 3, 4, 9], "a closed set still takes verdicts"
+        assert remembered() == [], "a closed set takes verdicts"
         assert proxy.refusals == 7
     finally:
         verdicts.close()
         await proxy.aclose()
+
+
+@limited_to(QUICK_S)
+async def test_verdict_cost(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The proxy keeps a verdict once for all open sets, not once in each.
+
+    100 fetches in flight hold 100 sets: a batch, or fetches waiting in a tab queue while a page
+    floods the proxy. The proxy refuses 256 targets with no set open, then 256 more with 100
+    open, with `VERDICT_MEMORY` cut to 64. Kept once, the 2 floods hold the same. Kept in each
+    set, the 2nd holds 6400 verdicts more, about 600 KiB, and each refusal writes 100 times.
+    """
+    monkeypatch.setattr("onyxweb_server.egress.VERDICT_MEMORY", 64)
+    proxy = EgressProxy()
+    await proxy.start()
+    sets: list[Verdicts] = []
+
+    async def flood(first: int) -> int:
+        """Have the proxy refuse 256 targets; return the bytes that are still held after."""
+        collect()
+        start_tracing()
+        try:
+            before = get_traced_memory()[0]
+            for port in range(first, first + 256):
+                refused = await (await Tunnel.dial(proxy, port, host="10.0.0.1")).answered()
+                assert refused.status == 403, refused.head
+                refused.writer.close()
+            collect()
+            return get_traced_memory()[0] - before
+        finally:
+            stop_tracing()
+
+    try:
+        alone = await flood(20000)
+        sets.extend(proxy.verdicts([f"https://example{n}.test/"]) for n in range(100))
+        watched = await flood(21000)
+    finally:
+        for verdicts in sets:
+            verdicts.close()
+        await proxy.aclose()
+    assert proxy.refusals == 512
+    assert watched - alone < 64 * 1024, f"100 open sets held {(watched - alone) // 1024} KiB more"
+
+
+@limited_to(QUICK_S)
+async def test_dropped_set() -> None:
+    """A set its holder drops without closing it leaves the proxy, so it cannot leak.
+
+    `watching` counts the sets open now. An embedder that forgets `close` drops its last
+    reference to the set, and the proxy holds none of its own.
+    """
+    proxy = EgressProxy()
+    kept = proxy.verdicts(["https://example.test/"])
+    dropped = proxy.verdicts(["https://example.test/"])
+    assert proxy.watching == 2
+    del dropped
+    collect()
+    assert proxy.watching == 1, "the proxy keeps a set nobody holds"
+    kept.close()
+    kept.close()  # twice is harmless
+    assert proxy.watching == 0
 
 
 @limited_to(QUICK_S)
@@ -1700,6 +1769,7 @@ async def test_a_browser_cannot_reach_a_private_host_through_the_core(
             for fragment in row.shows:
                 assert fragment in page.html, page.html[:300]
         assert core.stats()["egress_refusals"] == proxy.refusals
+        assert proxy.watching == 0, "the fetch left its set of verdicts open"
     finally:
         await core.aclose()
     assert secret.log == [], f"the internal service was reached: {secret.log}"
@@ -1767,6 +1837,7 @@ async def test_full_fetch(
                 "the failure names no way out, or not in the sentence of its cause"
             )
             assert took < 15, f"{took:.1f}s: as slow as the page timing out"
+            assert proxy.watching == 0, "the fetch left its set of verdicts open"
             stats = core.stats()
             assert stats["failures"] == {"egress_full": 1}
             assert stats["egress_turned_away"] >= 1
@@ -1998,6 +2069,7 @@ async def test_naming(httpserver: HTTPServer, name: str, op: Literal["fetch", "b
             assert isinstance(outcome, kind), repr(outcome)
             assert says in getattr(outcome, "html", str(outcome))
             assert core.stats()["failures"] == counted
+            assert proxy.watching == 1, "the fetch left its set of verdicts open, beside `seen`"
             if row.expect == "page":
                 assert getattr(outcome, "status_code", None) == _MARKED_STATUS[row.marked]
         finally:
@@ -2007,3 +2079,36 @@ async def test_naming(httpserver: HTTPServer, name: str, op: Literal["fetch", "b
                 fetching.cancel()
                 await gather(fetching, return_exceptions=True)
             await core.aclose()
+
+
+@pytest.mark.parametrize("op", ["fetch", "batch"])
+@limited_to(BROWSER_S)
+async def test_cancelled_fetch(httpserver: HTTPServer, op: Literal["fetch", "batch"]) -> None:
+    """A fetch cancelled while its connection waits at the proxy closes its set of verdicts.
+
+    A caller that goes away cancels its fetch. The set the fetch opened would otherwise stay
+    open for good, take every verdict the proxy gives, and hold up to `VERDICT_MEMORY` of them.
+    """
+    httpserver.expect_request("/page").respond_with_data("<html><body>PAGE</body></html>")
+    # By IP: `localhost` also resolves to ::1, which the test's allow rule refuses.
+    url = f"http://127.0.0.1:{httpserver.port}/page"
+    gate = Gate(httpserver.port)
+    proxy = EgressProxy(is_allowed=_ALLOW["reachable"], connect=gate)
+    core = ServerCore(
+        egress=proxy, url_guard=lambda _url: None, config=CoreConfig(egress=True, concurrency=1)
+    )
+    options = FetchOptions(engine="shell")
+    try:
+        await proxy.start()
+        fetching = create_task(
+            core.batch([url], options) if op == "batch" else core.fetch(url, options)
+        )
+        await wait_for(gate.arrived.wait(), 20)  # the fetch is at the proxy, and waits
+        assert proxy.watching == 1, "the fetch opened no set, so this proves nothing"
+        fetching.cancel()
+        await gather(fetching, return_exceptions=True)
+        assert fetching.cancelled()
+        assert proxy.watching == 0, "the cancelled fetch left its set of verdicts open"
+    finally:
+        gate.go.set()
+        await core.aclose()

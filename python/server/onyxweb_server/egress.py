@@ -38,7 +38,7 @@ from asyncio import (
     to_thread,
     wait,
 )
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from http import HTTPStatus
@@ -46,9 +46,9 @@ from ipaddress import IPv4Address, IPv6Address, ip_address
 from logging import getLogger
 from operator import attrgetter
 from time import monotonic
-from typing import Final, Literal, Self
+from typing import Final, Literal, Self, get_args
 from urllib.parse import urlsplit
-from weakref import WeakSet
+from weakref import WeakSet, finalize
 
 log = getLogger("onyxweb_server")
 
@@ -58,6 +58,7 @@ Verdict = Literal["refused", "full"]  # the proxy's verdicts, as `REFUSED_HEADER
 Given = tuple[Verdict, str, int]  # a verdict, and the host and port the proxy gave it for
 Target = tuple[str, int]  # a host as `_spelled` writes it, and a port
 Note = Callable[[Verdict, str, int], None]  # records a verdict the proxy gave a host and port
+Closer = Callable[["Verdicts"], None]  # takes a set of verdicts off its proxy
 Track = Callable[[WriteTransport], None]  # adds a socket to those the proxy closes
 Waiter = Future[None]  # a connection waiting for a place: done once it is handed one
 
@@ -76,9 +77,10 @@ EVICT_FLOOR_S: Final = 30  # seconds
 # Longest a connection waits for a place when no tunnel may be closed. It is shorter than a
 # fetch's 30 s, so the fetch fails as the proxy being full, not as its page timing out.
 PLACE_WAIT_S: Final = 10  # seconds
-# A fetch's set of verdicts keeps every verdict for its own URLs' targets. Of the verdicts for
-# any other target, a redirect's or another page's request, it keeps the last this many.
-VERDICT_MEMORY: Final = 1024  # verdicts; 1024 take about 190 KiB
+# The proxy keeps every verdict for a target an open set holds as its own. Of the verdicts for
+# any other target, a redirect's or another page's request, it keeps the last this many, once
+# for all sets.
+VERDICT_MEMORY: Final = 1024  # verdicts; 1024 take about 290 KiB (tracemalloc)
 
 REASONS: Final = {
     200: "Connection Established",
@@ -146,27 +148,80 @@ def _target(url: str) -> Target | None:
     return (_spelled(parts.hostname), port) if parts.hostname else None
 
 
+class _Record:
+    """The proxy's verdicts, kept once for every set open on it.
+
+    Each verdict is numbered as it is given. A verdict for a target some open set holds as its
+    own is kept for as long as one does. Of the rest, the last `VERDICT_MEMORY` are kept. A set
+    reads the record and counts only what was numbered after its opening, so a verdict costs 1
+    write however many sets are open.
+    """
+
+    given: int  # verdicts given so far; a verdict's number is this count once it is noted
+    _watched: Counter[Target]  # targets open sets hold as their own, with how many sets do
+    _own: dict[Given, int]  # the last number of each verdict for a watched target
+    _recent: dict[Given, int]  # the last number of each of the last verdicts, oldest first
+
+    def __init__(self) -> None:
+        """Start with nothing given and nothing watched."""
+        self.given = 0
+        self._watched = Counter()
+        self._own = {}
+        self._recent = {}
+
+    def note(self, given: Given) -> None:
+        """Give `given` the next number, and keep it."""
+        self.given += 1
+        if given[1:] in self._watched:
+            self._own[given] = self.given
+        self._recent.pop(given, None)  # entered again at the end, so the oldest stays first
+        self._recent[given] = self.given
+        while len(self._recent) > VERDICT_MEMORY:
+            del self._recent[next(iter(self._recent))]
+
+    def watch(self, targets: frozenset[Target]) -> None:
+        """Keep every verdict for `targets` from now on, until `unwatch`."""
+        self._watched.update(targets)
+
+    def unwatch(self, targets: frozenset[Target]) -> None:
+        """Let go of `targets` once no open set holds them."""
+        self._watched.subtract(targets)
+        for target in targets:
+            if self._watched[target] <= 0:
+                del self._watched[target]
+                for verdict in get_args(Verdict):
+                    self._own.pop((verdict, *target), None)
+
+    def number(self, given: Given) -> int:
+        """Return the last number `given` had, or 0 when it is not kept."""
+        return self._own.get(given) or self._recent.get(given, 0)
+
+
 class Verdicts:
     """The proxy's verdicts while one fetch runs: each refusal and turn-away, from its opening.
 
     `EgressProxy.verdicts` opens one for the URLs of a fetch, and `close` ends it. A verdict for
-    the target of one of those URLs is always kept, so each holds at most 2 of those for each
-    URL. Of the verdicts for any other target, the last `VERDICT_MEMORY` are kept. A page that
-    has the proxy refuse more pushes out the oldest of them, and never a verdict for the
-    fetch's own URLs.
+    the target of one of those URLs is kept until then. Of the verdicts for any other target,
+    the last `VERDICT_MEMORY` the proxy gave are kept. A page that has the proxy refuse more
+    pushes out the oldest of them, and never a verdict for the fetch's own URLs. The proxy
+    keeps each verdict once for all its sets (`_Record`), so a set costs it no write.
     """
 
     _own: frozenset[Target]  # the targets of the fetch's own URLs
-    _kept: set[Given]  # every verdict for one of them
-    _others: dict[Given, None]  # the last verdicts for any other target, oldest first
-    _close: Callable[[Verdicts], None]
+    _since: int  # the record's count of verdicts when the set opened
+    _record: _Record
+    _close: Closer  # takes the set off its proxy
+    _unwatch: finalize[[frozenset[Target]], Verdicts]  # lets go of `_own` once: closed or collected
 
-    def __init__(self, urls: list[str], close: Callable[[Verdicts], None]) -> None:
-        """Hold the verdicts for a fetch of `urls`; `close` takes this set off its proxy."""
+    def __init__(self, urls: list[str], record: _Record, close: Closer) -> None:
+        """Read `record` for a fetch of `urls`; `close` takes this set off its proxy."""
         self._own = frozenset(target for url in urls if (target := _target(url)) is not None)
-        self._kept = set()
-        self._others = {}
+        self._since = record.given
+        self._record = record
         self._close = close
+        record.watch(self._own)
+        # A set its holder drops unclosed lets go of its targets as it is collected.
+        self._unwatch = finalize(self, record.unwatch, self._own)
 
     def __enter__(self) -> Self:
         """Return the set, open."""
@@ -176,20 +231,11 @@ class Verdicts:
         """Close the set."""
         self.close()
 
-    def add(self, given: Given) -> None:
-        """Keep `given`: always for the fetch's own target, else among the last others."""
-        if given[1:] in self._own:
-            self._kept.add(given)
-            return
-        self._others.pop(given, None)  # entered again at the end, so the oldest stays first
-        self._others[given] = None
-        while len(self._others) > VERDICT_MEMORY:
-            del self._others[next(iter(self._others))]
-
     def gave(self, verdict: Verdict, url: str) -> bool:
         """Tell whether the proxy gave `verdict` to a connection for `url`'s host and port.
 
-        Hosts compare as `_spelled` writes them.
+        Hosts compare as `_spelled` writes them. A closed set answers no: what it read is the
+        proxy's, and is let go.
 
         Args:
             verdict: ``refused`` (an address it refuses to connect to) or ``full`` (no place).
@@ -202,14 +248,14 @@ class Verdicts:
             Trust this, never the header a page carries. An origin can send the proxy's header
             on a page of its own, and a browser reports every tunnel the proxy stopped alike.
         """
-        if (target := _target(url)) is None:
+        if not self._unwatch.alive or (target := _target(url)) is None:
             return False
-        given = (verdict, *target)
-        return given in self._kept or given in self._others
+        return self._record.number((verdict, *target)) > self._since
 
     def close(self) -> None:
-        """Stop taking the proxy's verdicts; twice is harmless."""
+        """Stop reading the proxy's verdicts; twice is harmless."""
         self._close(self)
+        self._unwatch()
 
 
 class _Bad(Exception):
@@ -259,7 +305,8 @@ class EgressProxy:
     _queue: deque[Waiter]  # connections waiting, oldest first
     _serving: set[_Connection]  # connections holding a place
     _closing: int  # tunnels closed to make room whose place is not yet given back
-    _open: set[Verdicts]  # the fetches' sets of verdicts open now; each verdict goes in every one
+    _open: WeakSet[Verdicts]  # the sets open now, as long as their holders keep them
+    _record: _Record  # the verdicts they read
     _tasks: set[Task[None]]
     # Every socket it was handed or opened, for as long as the event loop still holds it.
     _transports: WeakSet[WriteTransport]
@@ -306,7 +353,8 @@ class EgressProxy:
         self._queue = deque()
         self._serving = set()
         self._closing = 0
-        self._open = set()
+        self._open = WeakSet()
+        self._record = _Record()
         self._tasks = set()
         self._transports = WeakSet()
 
@@ -408,10 +456,8 @@ class EgressProxy:
         self._free += 1
 
     def __note(self, verdict: Verdict, host: str, port: int) -> None:
-        """Put `verdict`, given to a connection for `host`:`port`, in every open set."""
-        given: Given = (verdict, _spelled(host), port)
-        for verdicts in self._open:
-            verdicts.add(given)
+        """Keep `verdict`, given to a connection for `host`:`port`, for every open set."""
+        self._record.note((verdict, _spelled(host), port))
 
     @property
     def url(self) -> str:
@@ -428,13 +474,18 @@ class EgressProxy:
         """Connections waiting for a place now."""
         return sum(not waiter.done() for waiter in self._queue)
 
+    @property
+    def watching(self) -> int:
+        """Sets of verdicts open now: 1 for each fetch in flight, and each a caller holds."""
+        return len(self._open)
+
     def verdicts(self, urls: list[str]) -> Verdicts:
         """Open a set of the verdicts the proxy gives from now on, for a fetch of `urls`.
 
-        Close it when the fetch is judged: each set takes every verdict the proxy gives while
-        it is open. Nothing outside the set pushes out its verdicts for `urls`.
+        Close it when the fetch is judged. A verdict for one of `urls` is kept until then, and
+        nothing outside the set pushes it out. A set dropped unclosed is let go as it is collected.
         """
-        opened = Verdicts(urls, self._open.discard)
+        opened = Verdicts(urls, self._record, self._open.discard)
         self._open.add(opened)
         return opened
 

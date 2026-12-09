@@ -60,9 +60,12 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
 - `EgressProxy.verdicts(urls)` opens a set of the verdicts the proxy gives while a fetch of
   `urls` runs. `Verdicts.gave(verdict, url)` asks it whether the proxy refused (`refused`) or
   turned away (`full`) a connection for that URL's host and port. A set keeps every verdict for
-  its own URLs, and the last 1024 for other targets. So no page can push out another fetch's
-  verdict for its own URL. A page can push out a verdict for a redirect's target, by having the
-  proxy refuse more than 1024 targets while that fetch runs.
+  its own URLs, and the last 1024 the proxy gave for other targets. So no page can push out
+  another fetch's verdict for its own URL. A page can push out a verdict for a redirect's
+  target, by having the proxy refuse more than 1024 targets while that fetch runs.
+- The proxy keeps each verdict once for all open sets, so a verdict costs 1 write however many
+  fetches are in flight. `EgressProxy.watching` counts the sets open now. A closed set answers
+  no, and a set dropped unclosed is let go as it is collected.
 
 ## [0.1.3] - 2026-11-24
 
