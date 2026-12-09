@@ -320,7 +320,7 @@ CALLS: dict[str, Call] = {
         {"urls": ["{beta}", "{alpha}"]},
         says=(UNTRUSTED, "2 of 2 fetched", "Alpha", "Beta", "200", "query"),
         before=("Beta", "Alpha"),
-        count=("200", 2),
+        count=("  200  ", 2),  # the status column: an id or a port can hold "200" too
     ),
     "batch_clips_a_long_title": Call(
         "batch",
