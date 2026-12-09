@@ -9,6 +9,7 @@ vocabulary.
 
 from __future__ import annotations
 
+import sys  # as a module: mypy reads a platform check only when spelled `sys.platform`
 from asyncio import CancelledError, Lock, Task, create_task, gather, sleep, to_thread
 from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -32,8 +33,19 @@ from pydantic import ValidationError
 
 from onyxweb_server.egress import REFUSED_HEADER, EgressProxy, Marker, is_public, resolve_host
 
+if sys.platform != "win32":  # Windows has no open-file limit to read or raise
+    from resource import RLIM_INFINITY, RLIMIT_NOFILE, getrlimit, setrlimit
+
 DEFAULT_MAX_PAGES: Final = 50  # pages held before the least recently used is dropped
 CLIENT_CONCURRENCY: Final = 4  # tabs per engine
+# A full-engine tab held up to 64 connections at once, measured on Chrome 148. A shell tab held 32.
+PLACES_PER_TAB: Final = 64  # places a core gives its egress proxy for each tab
+SOCKETS_PER_PLACE: Final = 2  # a place can hold the browser's socket and the origin's
+# Each engine has its own tabs. While a full-engine tab holds its 64 places, the 32 connections
+# of a shell tab wait for one, and a waiting connection holds 1 socket.
+WAITING_PER_TAB: Final = 32  # connections that can wait for a place, for each tab
+# With all of 256 places held, the process had 573 files open: 61 that no place accounts for.
+SPARE_FILES: Final = 256  # open files left for the rest of the process
 ENGINES: Final = ("shell", "full")
 MAX_WAIT_MS: Final = 30_000  # longest settle a caller may ask of one fetch
 MIN_TIMEOUT_MS: Final = 100  # shortest navigation budget a caller may ask for
@@ -86,6 +98,19 @@ class EgressFull(Refused):
     """The egress proxy had no place for the fetch's own connection, and none it could free."""
 
     code = "egress_full"
+
+
+class OpenFileLimit(OSError):
+    """The process may open fewer files than the places of its egress proxy need."""
+
+    def __init__(self, places: int, needed: int, allowed: int) -> None:
+        """Say what `places` need, what the process may open, and the 2 ways out."""
+        super().__init__(
+            f"the egress proxy's {places} places need {needed} open files, and this process "
+            f"may open {allowed} (RLIMIT_NOFILE). Raise that limit, or lower "
+            "ONYXWEB_SERVER_CONCURRENCY: each tab takes "
+            f"{PLACES_PER_TAB * SOCKETS_PER_PLACE + WAITING_PER_TAB} open files."
+        )
 
 
 # CoreConfig field -> (environment variable, smallest allowed value).
@@ -802,8 +827,12 @@ class ServerCore:
             max_pages: Pages held before the least recently used goes; overrides `config`.
             config: The limits. Default: `CoreConfig.from_env()`.
             egress: The proxy the default browser clients are pointed at. Default: a public-only
-                one when `config.egress` is on. A `make_client` of your own is not proxied.
+                one when `config.egress` is on, with `PLACES_PER_TAB` places for each tab of
+                `config.concurrency`. A `make_client` of your own is not proxied.
                 Its `evict_floor_s` is raised to `config.max_timeout_ms` when that is longer.
+
+        Raises:
+            OpenFileLimit: If the process may open fewer files than the proxy's places need.
         """
         config = config or CoreConfig.from_env()
         if max_pages is not None:
@@ -814,7 +843,7 @@ class ServerCore:
         self._guard = url_guard
         self._store = PageStore(config.max_pages, config.max_store_bytes)
         if egress is None and config.egress and make_client is None:
-            egress = EgressProxy()
+            egress = EgressProxy(places=PLACES_PER_TAB * config.concurrency)
         self._egress = egress if make_client is None else None
         if self._egress is not None:
             # The proxy closes a silent tunnel to make room, and a tunnel waiting on a slow answer
@@ -823,6 +852,7 @@ class ServerCore:
             self._egress.evict_floor_s = max(
                 self._egress.evict_floor_s, config.max_timeout_ms / 1000
             )
+            self.__fit_open_files(self._egress.places, config.concurrency)
         self._pool = ClientPool(make_client, config, self._egress)
         self._retries = 0
         # Session id -> the tab it holds. A session leases a tab from the pool for as long as it
@@ -832,6 +862,34 @@ class ServerCore:
         # count it checked must still be true when it inserts, or the cap and the id both race.
         self._admission = Lock()
         self._reaper: Task[None] | None = None
+
+    @staticmethod
+    def __fit_open_files(places: int, tabs: int) -> None:
+        """Raise the soft open-file limit to what `places` and `tabs` need, when it is below that.
+
+        A place can hold `SOCKETS_PER_PLACE` sockets. A connection waiting for a place holds 1,
+        and `WAITING_PER_TAB` can wait for each tab. `SPARE_FILES` stay free for the rest of the
+        process. A proxy short of open files fails its connections one by one, with nothing to
+        say why. So the limit is settled here, before the first of them.
+
+        Raises:
+            OpenFileLimit: If the hard limit is below the need, or the system refuses the raise.
+        """
+        if sys.platform == "win32":
+            return
+        needed = places * SOCKETS_PER_PLACE + tabs * WAITING_PER_TAB + SPARE_FILES
+        soft, hard = getrlimit(RLIMIT_NOFILE)
+        # "No limit" is -1 before Python 3.14 and the largest number from then on. So it is
+        # asked for by name before either limit is compared.
+        if soft == RLIM_INFINITY or soft >= needed:
+            return
+        if hard != RLIM_INFINITY and hard < needed:
+            raise OpenFileLimit(places, needed, hard)
+        try:
+            setrlimit(RLIMIT_NOFILE, (needed, hard))
+        except (OSError, ValueError) as err:
+            raise OpenFileLimit(places, needed, soft) from err
+        log.info(f"raised the open-file limit from {soft} to {needed} for {places} egress places")
 
     async def _expire_sessions(self, now: float) -> None:
         """Close every session that has idled past the TTL, releasing its tab."""

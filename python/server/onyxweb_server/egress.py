@@ -64,7 +64,7 @@ HEAD_TIMEOUT_S: Final = 10  # to receive that head
 CONNECT_TIMEOUT_S: Final = 10  # to open the outbound connection
 GRACE_S: Final = 5  # the other direction of a relay may drain this long after one ends
 CHUNK: Final = 64 * 1024
-MAX_CONNECTIONS: Final = 256  # places: connections served at once, each 2 sockets here
+MAX_CONNECTIONS: Final = 256  # places of a proxy built bare; a core sizes its own from its tabs
 # A tunnel silent for less than this is never closed to make room. A tunnel waiting on a slow
 # answer and one a browser keeps for reuse both carry nothing, so silence is all the proxy sees.
 # A fetch waits 30 s for its page by default, so a tunnel silent that long holds no answer.

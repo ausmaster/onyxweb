@@ -3,7 +3,8 @@
   onyxweb-server mcp                  # MCP over stdio, for Claude Code and other agents
   onyxweb-server http --port 8000     # HTTP, for programs; loopback unless a token is set
 
-Exit codes: 0 after a clean stop, 1 for a bad argument or a missing extra.
+Exit codes: 0 after a clean stop, 1 for a bad argument, a missing extra, or an open-file limit
+too low for the egress proxy.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ from ipaddress import ip_address
 from logging import Formatter, StreamHandler, getLogger
 from os import environ
 from typing import NoReturn
+
+from onyxweb_server.core import OpenFileLimit
 
 
 class _Parser(ArgumentParser):
@@ -82,8 +85,13 @@ def main(argv: list[str] | None = None) -> int:
         except ImportError as ie:  # the extra isn't installed; the message names it
             sys.stderr.write(f"onyxweb-server: {ie}\n")
             return 1
+        try:
+            server = build_server()
+        except OpenFileLimit as ofl:  # the message names the limit, and the setting to lower
+            sys.stderr.write(f"onyxweb-server: {ofl}\n")
+            return 1
         # Nothing but the protocol may reach stdout until the client leaves.
-        build_server().run()
+        server.run()
     else:
         try:
             import uvicorn
@@ -101,7 +109,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"--host {args.host} is not a loopback address, so a token is required; "
                 f"set {TOKEN_VAR}, or bind 127.0.0.1 behind a reverse proxy."
             )
-        uvicorn.run(build_app(), host=args.host, port=args.port)
+        try:
+            app = build_app()
+        except OpenFileLimit as ofl:
+            sys.stderr.write(f"onyxweb-server: {ofl}\n")
+            return 1
+        uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
 

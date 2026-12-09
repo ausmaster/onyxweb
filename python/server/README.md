@@ -63,7 +63,7 @@ Both front-ends share one core, so they refuse the same things. `ONYXWEB_SERVER_
 | `MAX_WAIT_MS` | 30000 | longest settle after the page loads |
 | `MAX_TIMEOUT_MS` | 60000 | longest navigation budget, and how long the egress proxy keeps a silent tunnel (30 s at least) |
 | `QUEUE_MS` | 10000 | longest a request waits for a free tab, then `queue_timeout` |
-| `CONCURRENCY` | 4 | tabs per engine |
+| `CONCURRENCY` | 4 | tabs per engine; the egress proxy gets 64 places for each |
 | `MAX_SESSIONS` | 16 | sessions held at once; each one leases a tab |
 | `SESSION_TTL_MS` | 120000 | longest a session may idle before its tab goes back |
 | `EGRESS` | 1 | `0` turns the egress proxy off |
@@ -82,7 +82,11 @@ A screenshot of a refused plain-HTTP page shows the proxy's refusal text, becaus
 
 The proxy marks its own answers with an `X-Onyxweb-Egress` header. An origin can send that header on a page of its own, so the server never goes by the header alone. It asks the proxy whether it gave that answer for that host. A page that only carries the marker comes back as the page it is.
 
-The proxy serves 256 connections at once, and a browser keeps the connections of pages it has left. On a busy server those places fill with tunnels that carry nothing. The proxy then does this:
+The proxy has 64 places for each tab of `CONCURRENCY`: 256 by default, 640 at 10 tabs. A place serves 1 connection, and can hold 2 sockets. A connection that waits for a place holds 1 socket, and 32 can wait for each tab. So the server needs 160 open files for each tab and 256 more: 896 at 4 tabs, 1856 at 10 tabs.
+
+At start the server raises its soft open-file limit (`RLIMIT_NOFILE`) to that, when the limit is lower. Under a hard limit below that it does not start: it exits 1, and names the limit and `ONYXWEB_SERVER_CONCURRENCY`. Windows has no such limit, so nothing is checked there.
+
+A browser keeps the connections of pages it has left, so on a busy server the places fill with tunnels that carry nothing. The proxy then does this:
 
 - **Eviction.** A connection that finds no place free closes the tunnel that has been silent longest. The freed place goes to the connection that has waited longest.
 - **Floor.** The proxy keeps every tunnel until it has been silent for `MAX_TIMEOUT_MS`: 60 s by default, and never less than 30 s. A tunnel waiting on a slow answer looks idle, and the floor protects it. A lower `MAX_TIMEOUT_MS` frees places sooner, and a higher one protects slower pages.
@@ -101,7 +105,7 @@ Know these limits too:
 
 - **Subresources.** A page's own request can be turned away. The page then loads without that image, script or data, and the fetch succeeds. Only `egress_turned_away` and the log (`egress full: turned away host:port`) show it.
 - **Page pressure.** A page that keeps opening connections makes other fetches' connections wait, and has their idle tunnels closed. It cannot get around the address check: every connection passes it. The number of waiting connections has no cap, though each waits 10 s at most. A name lookup that hangs holds its place until the resolver gives up.
-- **Sizing.** 256 places are what 4 tabs can fill. A full-engine tab holds up to 64 connections of its own, and a shell tab 32 connections (measured on Chrome 148). With more tabs fetching without pause, tunnels too young to close hold every place. Each connection then waits up to 10 s, and a page that waits several times can fail as `navigation_timeout`. Watch for `egress_waiting` above 0 and a rising `egress_turned_away`. Then fetch fewer pages at once, or lower `MAX_TIMEOUT_MS`.
+- **Sizing.** A full-engine tab held up to 64 connections at once, and a shell tab 32 (measured on Chrome 148). So the places cover every tab of 1 engine. Each engine has its own tabs: with both engines busy at once, the tabs can hold up to 96 connections for each 64 places. Watch for `egress_waiting` above 0 and a rising `egress_turned_away`. Then fetch fewer pages at once, or lower `MAX_TIMEOUT_MS`.
 
 ## Sessions
 

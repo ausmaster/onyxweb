@@ -39,6 +39,7 @@ from functools import wraps
 from gc import collect
 from ipaddress import ip_address
 from logging import INFO
+from resource import RLIM_INFINITY
 from threading import Thread
 from time import monotonic
 from typing import Any, Final, Literal, ParamSpec, Self
@@ -49,6 +50,7 @@ from onyxweb_server.core import (
     CoreConfig,
     EgressFull,
     FetchOptions,
+    OpenFileLimit,
     Refused,
     ServerCore,
     check_url,
@@ -280,6 +282,68 @@ _OUTCOMES: Final[dict[str, Outcome]] = {
     "page": (RenderResult, {}, "THE_ORIGIN_S_OWN_PAGE"),
     "egress_full": (EgressFull, {"egress_full": 1}, "egress proxy had no place"),
     "tunnel": (OnyxwebError, {"cdp": 1}, "ERR_TUNNEL_CONNECTION_FAILED"),
+}
+
+
+@dataclass(frozen=True)
+class Sizing:
+    """The tabs and the open-file limit a core starts with, and what it makes of them."""
+
+    tabs: int  # `CoreConfig.concurrency`
+    soft: int  # the limit as the process finds it
+    hard: int
+    places: int = 0  # what the core's proxy must hold; 0 when the core has no proxy
+    raised_to: int | None = None  # the soft limit the core sets; None when it sets none
+    says: tuple[str, ...] = ()  # fragments of the error the start raises; none when it starts
+    refused: bool = field(default=False, kw_only=True)  # the system refuses to raise the limit
+    proxied: bool = field(default=True, kw_only=True)  # `CoreConfig.egress`
+    own: int = field(default=0, kw_only=True)  # places of a proxy the caller passes; 0 for none
+
+
+# A tab gets 64 places, and a place can hold 2 sockets. A connection that waits for a place
+# holds 1 socket, and 32 can wait for each tab. A core leaves 256 open files for the rest of
+# its process. So 4 tabs need 896 open files, and 10 tabs need 1856.
+SIZINGS: Final[dict[str, Sizing]] = {
+    "1_tab": Sizing(1, 1024, 1024, places=64),
+    "the_default_4_tabs_fit_a_limit_of_1024": Sizing(4, 1024, 1024, places=256),
+    "the_default_4_tabs_under_a_limit_1_short": Sizing(4, 895, 4096, places=256, raised_to=896),
+    "a_limit_that_is_just_enough_is_left_alone": Sizing(10, 1856, 1856, places=640),
+    "a_soft_limit_too_low_is_raised_to_what_the_places_need": Sizing(
+        10, 1024, 524288, places=640, raised_to=1856
+    ),
+    "a_soft_limit_1_short_is_raised": Sizing(10, 1855, 1856, places=640, raised_to=1856),
+    "a_hard_limit_of_none_allows_the_raise": Sizing(
+        10, 1024, RLIM_INFINITY, places=640, raised_to=1856
+    ),
+    "a_soft_limit_of_none_is_left_alone": Sizing(10, RLIM_INFINITY, RLIM_INFINITY, places=640),
+    # A proxy the caller passes keeps its places. Its room is 2 sockets for each of them, and
+    # the waiting connections of the core's tabs: 16 + 320 + 256.
+    "a_proxy_of_the_caller_s_gets_its_room_too": Sizing(
+        10, 400, 4096, places=8, raised_to=592, own=8
+    ),
+    # --- a start that cannot make room says so, and names the limit and the setting -------------
+    "a_hard_limit_too_low_is_reported": Sizing(
+        10,
+        1024,
+        1024,
+        says=(
+            "640 places need 1856 open files",
+            "may open 1024",
+            "RLIMIT_NOFILE",
+            "ONYXWEB_SERVER_CONCURRENCY",
+            "each tab takes 160 open files",
+        ),
+    ),
+    "a_hard_limit_1_short_is_reported": Sizing(10, 1024, 1855, says=("may open 1855",)),
+    "a_raise_the_system_refuses_is_reported": Sizing(
+        10,
+        256,
+        RLIM_INFINITY,
+        says=("1856 open files", "may open 256", "RLIMIT_NOFILE", "ONYXWEB_SERVER_CONCURRENCY"),
+        refused=True,
+    ),
+    # --- and a core with no proxy needs no room -------------------------------------------------
+    "with_the_proxy_off_no_limit_is_read": Sizing(10, 64, 64, proxied=False),
 }
 
 
@@ -1366,6 +1430,61 @@ async def test_stats() -> None:
         finally:
             await core.aclose()
             await proxy.aclose()
+
+
+@pytest.mark.parametrize("name", list(SIZINGS))
+@limited_to(QUICK_S)
+async def test_sizing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    """A core gives its proxy 64 places a tab, and makes room for them among its open files.
+
+    A row of ``REQUESTS`` is a request through a proxy. This is the proxy a core starts with,
+    before any request. The process's own limit is replaced here, because a test must not
+    raise the limit of the run it is part of. No browser is built, because the core is never
+    asked to fetch.
+    """
+    row = SIZINGS[name]
+    read: list[int] = []
+    raised: list[tuple[int, int]] = []
+
+    def read_limit(resource: int) -> tuple[int, int]:
+        read.append(resource)
+        return row.soft, row.hard
+
+    def raise_to(_resource: int, limits: tuple[int, int]) -> None:
+        if row.refused:
+            raise ValueError("not allowed to raise maximum limit")
+        raised.append(limits)
+
+    monkeypatch.setattr("onyxweb_server.core.getrlimit", read_limit)
+    monkeypatch.setattr("onyxweb_server.core.setrlimit", raise_to)
+    caplog.set_level(INFO, logger="onyxweb_server")
+    config = CoreConfig(concurrency=row.tabs, egress=row.proxied)
+    own = EgressProxy(places=row.own) if row.own else None
+    if row.says:
+        with pytest.raises(OpenFileLimit) as told:
+            ServerCore(config=config, egress=own)
+        for fragment in row.says:
+            assert fragment in str(told.value), str(told.value)
+        assert raised == [], "a start that failed changed the limit"
+        return
+    core = ServerCore(config=config, egress=own)
+    try:
+        assert core.stats()["egress_places"] == row.places
+        assert bool(read) is row.proxied, "the limit was not read, or was read for no proxy"
+        assert raised == ([(row.raised_to, row.hard)] if row.raised_to else [])
+        # A process that changes its own limit says so, once, and says nothing when it does not.
+        assert [r.getMessage() for r in caplog.records if "open-file limit" in r.getMessage()] == (
+            [
+                f"raised the open-file limit from {row.soft} to {row.raised_to} "
+                f"for {row.places} egress places"
+            ]
+            if row.raised_to
+            else []
+        )
+    finally:
+        await core.aclose()
 
 
 @pytest.fixture

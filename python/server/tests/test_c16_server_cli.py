@@ -4,19 +4,21 @@
 unknown command, and a bad option each exit with a usage line and a message naming the problem,
 never a traceback. Starting a server is C13's (MCP) and C15's (HTTP) business, since a running
 server serves until its client leaves. One subprocess case per front-end proves a missing extra
-exits 1 and names the fix. ``BINDS`` pin which addresses ``http`` will listen on: loopback freely,
-anything else only with ``ONYXWEB_SERVER_TOKEN`` set.
+exits 1 and names the fix. ``BINDS`` pin which addresses ``http`` listens on: loopback freely,
+anything else only with ``ONYXWEB_SERVER_TOKEN`` set. ``LIMITED`` pin a start under an open-file
+limit: a hard limit too low for the egress proxy's places exits 1 and names it.
 """
 
 from __future__ import annotations
 
 import sys
 from subprocess import run
-from typing import Any
+from typing import Any, Final
 
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
+from mcp.server.fastmcp import FastMCP
 from onyxweb_server.__main__ import main as server_main
 
 # `onyxweb-server` arguments -> exit code, stdout fragment, stderr fragment.
@@ -118,3 +120,50 @@ def test_a_public_bind_needs_a_token(
         assert code == 1 and started == []
         assert err.startswith("usage: onyxweb-server")
         assert "ONYXWEB_SERVER_TOKEN" in err and host in err
+
+
+# Command, hard open-file limit -> whether the server starts. The soft limit is 1024, and the
+# 640 places of 10 tabs need 1856 open files.
+LIMITED: Final[dict[str, tuple[str, int, bool]]] = {
+    "mcp_under_a_hard_limit_too_low": ("mcp", 1855, False),
+    "http_under_a_hard_limit_too_low": ("http", 1855, False),
+    "mcp_with_room_to_raise_its_limit": ("mcp", 1856, True),
+    "http_with_room_to_raise_its_limit": ("http", 1856, True),
+}
+
+
+@pytest.mark.parametrize("name", list(LIMITED))
+def test_open_file_limit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    """A server that may not open the files its egress proxy needs says so, and exits 1.
+
+    It stands alone because the limit is the process's own: it is replaced here, and each
+    front-end's ``run`` with it. ``SERVER_COMMANDS`` drives arguments only.
+    """
+    command, hard, starts = LIMITED[name]
+    started: list[object] = []
+    raised: list[tuple[int, int]] = []
+
+    def run_mcp(server: FastMCP) -> None:
+        started.append(server)
+
+    monkeypatch.setenv("ONYXWEB_SERVER_CONCURRENCY", "10")
+    monkeypatch.setattr("onyxweb_server.core.getrlimit", lambda _resource: (1024, hard))
+    monkeypatch.setattr(
+        "onyxweb_server.core.setrlimit", lambda _resource, limits: raised.append(limits)
+    )
+    monkeypatch.setattr(uvicorn, "run", lambda app, **_kw: started.append(app))
+    monkeypatch.setattr(FastMCP, "run", run_mcp)
+    code = server_main([command])
+    captured = capsys.readouterr()
+    if starts:
+        assert (code, len(started), raised) == (0, 1, [(1856, hard)]), captured.err
+        return
+    assert (code, started, raised, captured.out) == (1, [], [], "")
+    assert captured.err.startswith(
+        "onyxweb-server: the egress proxy's 640 places need 1856 open files"
+    )
+    for fragment in (f"may open {hard}", "RLIMIT_NOFILE", "ONYXWEB_SERVER_CONCURRENCY"):
+        assert fragment in captured.err, captured.err
+    assert "Traceback" not in captured.err
