@@ -31,7 +31,14 @@ from onyxweb.config import FetchConfig, ScreenshotConfig
 from onyxweb.records import PAGE_BUCKETS
 from pydantic import ValidationError
 
-from onyxweb_server.egress import REFUSED_HEADER, EgressProxy, Marker, is_public, resolve_host
+from onyxweb_server.egress import (
+    MAX_CONNECTIONS,
+    REFUSED_HEADER,
+    EgressProxy,
+    Marker,
+    is_public,
+    resolve_host,
+)
 
 if sys.platform != "win32":  # Windows has no open-file limit to read or raise
     from resource import RLIM_INFINITY, RLIMIT_NOFILE, getrlimit, setrlimit
@@ -107,9 +114,11 @@ class OpenFileLimit(OSError):
         """Say what `places` need, what the process may open, and the 2 ways out."""
         super().__init__(
             f"the egress proxy's {places} places need {needed} open files, and this process "
-            f"may open {allowed} (RLIMIT_NOFILE). Raise that limit, or lower "
-            "ONYXWEB_SERVER_CONCURRENCY: each tab takes "
-            f"{PLACES_PER_TAB * SOCKETS_PER_PLACE + WAITING_PER_TAB} open files."
+            f"may open {allowed} (RLIMIT_NOFILE); raise that limit, or lower "
+            "ONYXWEB_SERVER_CONCURRENCY: each tab over "
+            f"{MAX_CONNECTIONS // PLACES_PER_TAB} takes "
+            f"{PLACES_PER_TAB * SOCKETS_PER_PLACE + WAITING_PER_TAB} open files, and each of the "
+            f"first {MAX_CONNECTIONS // PLACES_PER_TAB} takes {WAITING_PER_TAB}."
         )
 
 
@@ -828,7 +837,8 @@ class ServerCore:
             config: The limits. Default: `CoreConfig.from_env()`.
             egress: The proxy the default browser clients are pointed at. Default: a public-only
                 one when `config.egress` is on, with `PLACES_PER_TAB` places for each tab of
-                `config.concurrency`. A `make_client` of your own is not proxied.
+                `config.concurrency`, and never fewer than `MAX_CONNECTIONS`. A `make_client` of
+                your own is not proxied.
                 Its `evict_floor_s` is raised to `config.max_timeout_ms` when that is longer.
 
         Raises:
@@ -843,7 +853,8 @@ class ServerCore:
         self._guard = url_guard
         self._store = PageStore(config.max_pages, config.max_store_bytes)
         if egress is None and config.egress and make_client is None:
-            egress = EgressProxy(places=PLACES_PER_TAB * config.concurrency)
+            # Never fewer places than a bare proxy has, which 0.1.3 gave at any tab count.
+            egress = EgressProxy(places=max(MAX_CONNECTIONS, PLACES_PER_TAB * config.concurrency))
         self._egress = egress if make_client is None else None
         if self._egress is not None:
             # The proxy closes a silent tunnel to make room, and a tunnel waiting on a slow answer

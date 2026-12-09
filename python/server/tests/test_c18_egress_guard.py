@@ -300,11 +300,14 @@ class Sizing:
     own: int = field(default=0, kw_only=True)  # places of a proxy the caller passes; 0 for none
 
 
-# A tab gets 64 places, and a place can hold 2 sockets. A connection that waits for a place
-# holds 1 socket, and 32 can wait for each tab. A core leaves 256 open files for the rest of
-# its process. So 4 tabs need 896 open files, and 10 tabs need 1856.
+# A tab gets 64 places, and a core never gives fewer than the 256 of a bare proxy. A place can
+# hold 2 sockets. A connection that waits for a place holds 1 socket, and 32 can wait for each
+# tab. A core leaves 256 open files for the rest of its process. So 1 tab needs 800 open
+# files, 3 tabs 864, 4 tabs 896 and 10 tabs 1856.
 SIZINGS: Final[dict[str, Sizing]] = {
-    "1_tab": Sizing(1, 1024, 1024, places=64),
+    "1_tab_keeps_256_places": Sizing(1, 1024, 1024, places=256),
+    "1_tab_under_a_limit_1_short": Sizing(1, 799, 4096, places=256, raised_to=800),
+    "3_tabs_keep_256_places": Sizing(3, 863, 4096, places=256, raised_to=864),
     "the_default_4_tabs_fit_a_limit_of_1024": Sizing(4, 1024, 1024, places=256),
     "the_default_4_tabs_under_a_limit_1_short": Sizing(4, 895, 4096, places=256, raised_to=896),
     "a_limit_that_is_just_enough_is_left_alone": Sizing(10, 1856, 1856, places=640),
@@ -329,9 +332,8 @@ SIZINGS: Final[dict[str, Sizing]] = {
         says=(
             "640 places need 1856 open files",
             "may open 1024",
-            "RLIMIT_NOFILE",
-            "ONYXWEB_SERVER_CONCURRENCY",
-            "each tab takes 160 open files",
+            "(RLIMIT_NOFILE); raise that limit, or lower ONYXWEB_SERVER_CONCURRENCY",
+            "each tab over 4 takes 160 open files, and each of the first 4 takes 32",
         ),
     ),
     "a_hard_limit_1_short_is_reported": Sizing(10, 1024, 1855, says=("may open 1855",)),
@@ -1437,7 +1439,7 @@ async def test_stats() -> None:
 async def test_sizing(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, name: str
 ) -> None:
-    """A core gives its proxy 64 places a tab, and makes room for them among its open files.
+    """A core gives its proxy 64 places a tab and 256 at least, and makes room among its files.
 
     A row of ``REQUESTS`` is a request through a proxy. This is the proxy a core starts with,
     before any request. The process's own limit is replaced here, because a test must not

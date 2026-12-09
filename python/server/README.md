@@ -63,7 +63,7 @@ Both front-ends share one core, so they refuse the same things. `ONYXWEB_SERVER_
 | `MAX_WAIT_MS` | 30000 | longest settle after the page loads |
 | `MAX_TIMEOUT_MS` | 60000 | longest navigation budget, and how long the egress proxy keeps a silent tunnel (30 s at least) |
 | `QUEUE_MS` | 10000 | longest a request waits for a free tab, then `queue_timeout` |
-| `CONCURRENCY` | 4 | tabs per engine; the egress proxy gets 64 places for each |
+| `CONCURRENCY` | 4 | tabs per engine; the egress proxy gets 64 places for each, and 256 at least |
 | `MAX_SESSIONS` | 16 | sessions held at once; each one leases a tab |
 | `SESSION_TTL_MS` | 120000 | longest a session may idle before its tab goes back |
 | `EGRESS` | 1 | `0` turns the egress proxy off |
@@ -82,7 +82,7 @@ A screenshot of a refused plain-HTTP page shows the proxy's refusal text, becaus
 
 The proxy marks its own answers with an `X-Onyxweb-Egress` header. An origin can send that header on a page of its own, so the server never goes by the header alone. It asks the proxy whether it gave that answer for that host. A page that only carries the marker comes back as the page it is.
 
-The proxy has 64 places for each tab of `CONCURRENCY`: 256 by default, 640 at 10 tabs. A place serves 1 connection, and can hold 2 sockets. A connection that waits for a place holds 1 socket, and 32 can wait for each tab. So the server needs 160 open files for each tab and 256 more: 896 at 4 tabs, 1856 at 10 tabs.
+The proxy has 64 places for each tab of `CONCURRENCY`, and never fewer than 256: 256 from 1 to 4 tabs, 640 at 10 tabs. A place serves 1 connection, and can hold 2 sockets. A connection that waits for a place holds 1 socket, and the server counts 32 such connections for each tab. So it needs 2 open files for each place, 32 for each tab and 256 more. That is 800 at 1 tab, 896 at 4 tabs and 1856 at 10 tabs.
 
 At start the server raises its soft open-file limit (`RLIMIT_NOFILE`) to that, when the limit is lower. Under a hard limit below that it does not start: it exits 1, and names the limit and `ONYXWEB_SERVER_CONCURRENCY`. Windows has no such limit, so nothing is checked there.
 
