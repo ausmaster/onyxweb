@@ -34,9 +34,9 @@ from pydantic import ValidationError
 from onyxweb_server.egress import (
     MAX_CONNECTIONS,
     REFUSED_HEADER,
-    Answers,
     EgressProxy,
-    Marker,
+    Verdict,
+    Verdicts,
     is_public,
     resolve_host,
 )
@@ -619,49 +619,49 @@ class ClientPool:
 class _EgressWatch:
     """What the egress proxy did to the navigations of a fetch, while the watch is open.
 
-    The proxy answers a plain-HTTP request it refuses, or has no place for, with a marked page
-    of its own. An origin can send the same marker. An HTTPS navigation the proxy stops comes
-    back only as a tunnel failure. A host that is down gives the same failure, and the browser
-    does not say which host of a redirect failed. So a fetch is named for a verdict only on the
-    proxy's own record.
+    The proxy answers a plain-HTTP request it refuses, or has no place for, with a page of its
+    own that carries its verdict in `REFUSED_HEADER`. An origin can send the same header. An
+    HTTPS navigation the proxy stops comes back only as a tunnel failure. A host that is down
+    gives the same failure, and the browser does not say which host of a redirect failed. So a
+    fetch is named for a verdict only on the proxy's own record.
 
     The record is of that verdict, given to the fetch's host and port while the watch was open.
-    It is the fetch's own set of answers, so no other page can push it out.
+    It is the fetch's own set of verdicts, so no other page can push it out.
     """
 
-    _answers: Answers | None
+    _verdicts: Verdicts | None
 
     def __init__(self, proxy: EgressProxy | None, urls: Iterable[str]) -> None:
-        self._answers = None if proxy is None else proxy.answers(list(urls))
+        self._verdicts = None if proxy is None else proxy.verdicts(list(urls))
 
     def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_exc: object) -> None:
-        if self._answers is not None:
-            self._answers.close()
+        if self._verdicts is not None:
+            self._verdicts.close()
 
-    def gave(self, marker: Marker, url: str, item: object) -> bool:
-        """Tell whether the proxy gave `marker` to the navigation behind `item`.
+    def gave(self, verdict: Verdict, url: str, item: object) -> bool:
+        """Tell whether the proxy gave `verdict` to the navigation behind `item`.
 
         Args:
-            marker: ``refused`` (a private address) or ``full`` (no place).
+            verdict: ``refused`` (a private address) or ``full`` (no place).
             url: The URL that was fetched.
             item: What the fetch came back as, a result or an error.
         """
-        if (answers := self._answers) is None:
+        if (verdicts := self._verdicts) is None:
             return False
         if isinstance(item, FetchResult):
             item = item.html
         if isinstance(item, RenderResult):
-            # The proxy's own page comes back from the address it answered for.
-            return item.headers.get(REFUSED_HEADER) == marker and answers.answered(
-                marker, item.final_url
+            # The proxy's own page comes back from the address it gave the verdict for.
+            return item.headers.get(REFUSED_HEADER) == verdict and verdicts.gave(
+                verdict, item.final_url
             )
         return (
             isinstance(item, onyxweb.OnyxwebError)
             and "ERR_TUNNEL_CONNECTION_FAILED" in str(item)
-            and answers.answered(marker, url)
+            and verdicts.gave(verdict, url)
         )
 
     @staticmethod
@@ -677,7 +677,7 @@ class _EgressWatch:
         """Build the failure to raise for a navigation the proxy had no place for."""
         return EgressFull(
             f"the egress proxy had no place for {_where(url)}: every connection it serves was "
-            "held, and none had been silent long enough to close. Fetch fewer pages at once, "
+            "held, and none had been silent long enough to close; fetch fewer pages at once, "
             "or try again."
         )
 
@@ -835,6 +835,10 @@ class ServerCore:
     ) -> None:
         """Build a core with an empty page store and no browser yet.
 
+        With its egress proxy on, a core changes the process it runs in. It raises that
+        process's soft open-file limit (`RLIMIT_NOFILE`) to what the proxy's places need, when
+        the limit is lower, and logs the raise.
+
         Args:
             make_client: Builds the browser client for an engine; each is built on first use.
                 Default: a real client with the limits of `config`.
@@ -871,7 +875,31 @@ class ServerCore:
             self._egress.evict_floor_s = max(
                 self._egress.evict_floor_s, config.max_timeout_ms / 1000
             )
-            self.__fit_open_files(self._egress.places, config.concurrency)
+        if self._egress is not None and sys.platform != "win32":  # Windows has no file limit
+            # Make room among the process's open files before the proxy's first connection. A
+            # proxy short of files fails its connections one by one, with nothing to say why.
+            # A place can hold 2 sockets, a connection waiting for one holds 1, and
+            # `SPARE_FILES` stay free for the rest of the process.
+            places = self._egress.places
+            needed = places * SOCKETS_PER_PLACE + config.concurrency * WAITING_PER_TAB + SPARE_FILES
+            soft, hard = getrlimit(RLIMIT_NOFILE)
+            log.debug(
+                f"{places} egress places: {needed} open files needed, soft limit {soft}, "
+                f"hard limit {hard}"
+            )
+            # Raise a soft limit below the need. "No limit" is -1 before Python 3.15 and the
+            # largest number from then on, so it is asked for by name before either is compared.
+            if soft != RLIM_INFINITY and soft < needed:
+                # Refuse to start under a hard limit below the need
+                if hard != RLIM_INFINITY and hard < needed:
+                    raise OpenFileLimit(places, needed, hard)
+                try:
+                    setrlimit(RLIMIT_NOFILE, (needed, hard))
+                except (OSError, ValueError) as err:
+                    raise OpenFileLimit(places, needed, soft) from err
+                log.info(
+                    f"raised the open-file limit from {soft} to {needed} for {places} egress places"
+                )
         self._pool = ClientPool(make_client, config, self._egress)
         self._retries = 0
         # Session id -> the tab it holds. A session leases a tab from the pool for as long as it
@@ -881,34 +909,6 @@ class ServerCore:
         # count it checked must still be true when it inserts, or the cap and the id both race.
         self._admission = Lock()
         self._reaper: Task[None] | None = None
-
-    @staticmethod
-    def __fit_open_files(places: int, tabs: int) -> None:
-        """Raise the soft open-file limit to what `places` and `tabs` need, when it is below that.
-
-        A place can hold `SOCKETS_PER_PLACE` sockets. A connection waiting for a place holds 1,
-        and `WAITING_PER_TAB` can wait for each tab. `SPARE_FILES` stay free for the rest of the
-        process. A proxy short of open files fails its connections one by one, with nothing to
-        say why. So the limit is settled here, before the first of them.
-
-        Raises:
-            OpenFileLimit: If the hard limit is below the need, or the system refuses the raise.
-        """
-        if sys.platform == "win32":
-            return
-        needed = places * SOCKETS_PER_PLACE + tabs * WAITING_PER_TAB + SPARE_FILES
-        soft, hard = getrlimit(RLIMIT_NOFILE)
-        # "No limit" is -1 before Python 3.14 and the largest number from then on. So it is
-        # asked for by name before either limit is compared.
-        if soft == RLIM_INFINITY or soft >= needed:
-            return
-        if hard != RLIM_INFINITY and hard < needed:
-            raise OpenFileLimit(places, needed, hard)
-        try:
-            setrlimit(RLIMIT_NOFILE, (needed, hard))
-        except (OSError, ValueError) as err:
-            raise OpenFileLimit(places, needed, soft) from err
-        log.info(f"raised the open-file limit from {soft} to {needed} for {places} egress places")
 
     async def _expire_sessions(self, now: float) -> None:
         """Close every session that has idled past the TTL, releasing its tab."""

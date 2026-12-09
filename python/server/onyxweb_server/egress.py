@@ -54,9 +54,11 @@ log = getLogger("onyxweb_server")
 
 Address = IPv4Address | IPv6Address
 Streams = tuple[StreamReader, StreamWriter]
-Marker = Literal["refused", "full"]  # the proxy's verdicts, as `REFUSED_HEADER` carries them
-Answer = tuple[Marker, str, int]  # a verdict, and the host and port it was given for
+Verdict = Literal["refused", "full"]  # the proxy's verdicts, as `REFUSED_HEADER` carries them
+Given = tuple[Verdict, str, int]  # a verdict, and the host and port the proxy gave it for
 Target = tuple[str, int]  # a host as `_spelled` writes it, and a port
+Note = Callable[[Verdict, str, int], None]  # records a verdict the proxy gave a host and port
+Track = Callable[[WriteTransport], None]  # adds a socket to those the proxy closes
 Waiter = Future[None]  # a connection waiting for a place: done once it is handed one
 
 REFUSED_HEADER: Final = "X-Onyxweb-Egress"
@@ -74,9 +76,9 @@ EVICT_FLOOR_S: Final = 30  # seconds
 # Longest a connection waits for a place when no tunnel may be closed. It is shorter than a
 # fetch's 30 s, so the fetch fails as the proxy being full, not as its page timing out.
 PLACE_WAIT_S: Final = 10  # seconds
-# A fetch's set of answers keeps every answer for its own URLs' targets. Of the answers for any
-# other target, a redirect's or another page's request, it keeps the last this many.
-ANSWER_MEMORY: Final = 1024  # answers; 1024 take about 190 KiB
+# A fetch's set of verdicts keeps every verdict for its own URLs' targets. Of the verdicts for
+# any other target, a redirect's or another page's request, it keeps the last this many.
+VERDICT_MEMORY: Final = 1024  # verdicts; 1024 take about 190 KiB
 
 REASONS: Final = {
     200: "Connection Established",
@@ -122,10 +124,13 @@ def resolve_host(host: str) -> list[Address]:
 def _spelled(host: str) -> str:
     """Write `host` the one way the proxy compares hosts: lower case, no trailing dot, IDNA.
 
-    The standard codec follows IDNA 2003. The few names later rules map differently (``ß``, a
-    final sigma) stay apart, and a name the codec cannot carry stays as it is written.
+    An IPv6 literal is written compressed, as a browser sends it. The standard codec follows
+    IDNA 2003. The few names later rules map differently (``ß``, a final sigma) stay apart, and
+    a name the codec cannot carry stays as it is written.
     """
     host = host.lower().rstrip(".")
+    with suppress(ValueError):
+        return ip_address(host).compressed
     with suppress(UnicodeError):
         host = host.encode("idna").decode("ascii")
     return host
@@ -141,23 +146,23 @@ def _target(url: str) -> Target | None:
     return (_spelled(parts.hostname), port) if parts.hostname else None
 
 
-class Answers:
-    """The proxy's answers while one fetch runs: each refusal and turn-away, from its opening.
+class Verdicts:
+    """The proxy's verdicts while one fetch runs: each refusal and turn-away, from its opening.
 
-    `EgressProxy.answers` opens one for the URLs of a fetch, and `close` ends it. An answer for
+    `EgressProxy.verdicts` opens one for the URLs of a fetch, and `close` ends it. A verdict for
     the target of one of those URLs is always kept, so each holds at most 2 of those for each
-    URL. Of the answers for any other target, the last `ANSWER_MEMORY` are kept. A page that
-    has the proxy refuse more pushes out the oldest of them, and never an answer for the
+    URL. Of the verdicts for any other target, the last `VERDICT_MEMORY` are kept. A page that
+    has the proxy refuse more pushes out the oldest of them, and never a verdict for the
     fetch's own URLs.
     """
 
     _own: frozenset[Target]  # the targets of the fetch's own URLs
-    _kept: set[Answer]  # every answer for one of them
-    _others: dict[Answer, None]  # the last answers for any other target, oldest first
-    _close: Callable[[Answers], None]
+    _kept: set[Given]  # every verdict for one of them
+    _others: dict[Given, None]  # the last verdicts for any other target, oldest first
+    _close: Callable[[Verdicts], None]
 
-    def __init__(self, urls: list[str], close: Callable[[Answers], None]) -> None:
-        """Hold the answers for a fetch of `urls`; `close` takes this set off its proxy."""
+    def __init__(self, urls: list[str], close: Callable[[Verdicts], None]) -> None:
+        """Hold the verdicts for a fetch of `urls`; `close` takes this set off its proxy."""
         self._own = frozenset(target for url in urls if (target := _target(url)) is not None)
         self._kept = set()
         self._others = {}
@@ -171,39 +176,39 @@ class Answers:
         """Close the set."""
         self.close()
 
-    def add(self, answer: Answer) -> None:
-        """Keep `answer`: always for the fetch's own target, else among the last others."""
-        if answer[1:] in self._own:
-            self._kept.add(answer)
+    def add(self, given: Given) -> None:
+        """Keep `given`: always for the fetch's own target, else among the last others."""
+        if given[1:] in self._own:
+            self._kept.add(given)
             return
-        self._others.pop(answer, None)  # entered again at the end, so the oldest stays first
-        self._others[answer] = None
-        while len(self._others) > ANSWER_MEMORY:
+        self._others.pop(given, None)  # entered again at the end, so the oldest stays first
+        self._others[given] = None
+        while len(self._others) > VERDICT_MEMORY:
             del self._others[next(iter(self._others))]
 
-    def answered(self, marker: Marker, url: str) -> bool:
-        """Tell whether the proxy gave `marker` to a connection for `url`'s host and port.
+    def gave(self, verdict: Verdict, url: str) -> bool:
+        """Tell whether the proxy gave `verdict` to a connection for `url`'s host and port.
 
         Hosts compare as `_spelled` writes them.
 
         Args:
-            marker: ``refused`` (an address it refuses to connect to) or ``full`` (no place).
+            verdict: ``refused`` (an address it refuses to connect to) or ``full`` (no place).
             url: The URL whose own host and port are meant.
 
         Returns:
             False also for a URL with no host, or with a port that is no number.
 
         Security:
-            Trust this, never the marker a page carries. An origin can send the proxy's header
+            Trust this, never the header a page carries. An origin can send the proxy's header
             on a page of its own, and a browser reports every tunnel the proxy stopped alike.
         """
         if (target := _target(url)) is None:
             return False
-        answer = (marker, *target)
-        return answer in self._kept or answer in self._others
+        given = (verdict, *target)
+        return given in self._kept or given in self._others
 
     def close(self) -> None:
-        """Stop taking the proxy's answers; twice is harmless."""
+        """Stop taking the proxy's verdicts; twice is harmless."""
         self._close(self)
 
 
@@ -254,7 +259,7 @@ class EgressProxy:
     _queue: deque[Waiter]  # connections waiting, oldest first
     _serving: set[_Connection]  # connections holding a place
     _closing: int  # tunnels closed to make room whose place is not yet given back
-    _open: set[Answers]  # the fetches' sets of answers open now; each answer goes in every one
+    _open: set[Verdicts]  # the fetches' sets of verdicts open now; each verdict goes in every one
     _tasks: set[Task[None]]
     # Every socket it was handed or opened, for as long as the event loop still holds it.
     _transports: WeakSet[WriteTransport]
@@ -402,11 +407,11 @@ class EgressProxy:
                 return
         self._free += 1
 
-    def __note(self, marker: Marker, host: str, port: int) -> None:
-        """Put the answer `marker`, given to a connection for `host`:`port`, in every open set."""
-        answer: Answer = (marker, _spelled(host), port)
-        for answers in self._open:
-            answers.add(answer)
+    def __note(self, verdict: Verdict, host: str, port: int) -> None:
+        """Put `verdict`, given to a connection for `host`:`port`, in every open set."""
+        given: Given = (verdict, _spelled(host), port)
+        for verdicts in self._open:
+            verdicts.add(given)
 
     @property
     def url(self) -> str:
@@ -423,13 +428,13 @@ class EgressProxy:
         """Connections waiting for a place now."""
         return sum(not waiter.done() for waiter in self._queue)
 
-    def answers(self, urls: list[str]) -> Answers:
-        """Open a set of the answers the proxy gives from now on, for a fetch of `urls`.
+    def verdicts(self, urls: list[str]) -> Verdicts:
+        """Open a set of the verdicts the proxy gives from now on, for a fetch of `urls`.
 
-        Close it when the fetch is judged: each set takes every answer the proxy gives while
-        it is open. Nothing outside the set pushes out its answers for `urls`.
+        Close it when the fetch is judged: each set takes every verdict the proxy gives while
+        it is open. Nothing outside the set pushes out its verdicts for `urls`.
         """
-        opened = Answers(urls, self._open.discard)
+        opened = Verdicts(urls, self._open.discard)
         self._open.add(opened)
         return opened
 
@@ -452,12 +457,15 @@ class EgressProxy:
         open until it is garbage collected.
         """
         server, self._server = self._server, None
+        # Skip a proxy never started, or closed already
         if server is None:
             return
+        # Stop listening, then end each connection's task
         server.close()
         for task in list(self._tasks):
             task.cancel()
         await gather(*self._tasks, return_exceptions=True)
+        # Close each socket left, flushing or not
         for transport in list(self._transports):
             transport.abort()
         await sleep(0)  # the loop closes an aborted socket on its next turn
@@ -479,8 +487,8 @@ class _Connection:
     _reader: StreamReader
     _writer: StreamWriter
     _task: Task[None]
-    _note: Callable[[Marker, str, int], None]  # records a verdict in the proxy's own account
-    _track: Callable[[WriteTransport], None]  # adds a socket to those the proxy closes
+    _note: Note  # records a verdict in the proxy's own account
+    _track: Track
     _origin: StreamWriter | None
 
     def __init__(
@@ -488,8 +496,8 @@ class _Connection:
         proxy: EgressProxy,
         streams: Streams,
         task: Task[None],
-        note: Callable[[Marker, str, int], None],
-        track: Callable[[WriteTransport], None],
+        note: Note,
+        track: Track,
     ) -> None:
         self._proxy = proxy
         self._reader, self._writer = streams
@@ -611,13 +619,13 @@ class _Connection:
             # cancelled pipe ends at its next step, also behind a peer that is not reading.
             await wait({up, down})
 
-    async def _reply(self, status: int, message: str, *, marker: Marker | None = None) -> None:
+    async def _reply(self, status: int, message: str, *, verdict: Verdict | None = None) -> None:
         """Answer the browser with `status` and close.
 
-        `marker` is the proxy's own verdict, sent as `REFUSED_HEADER`.
+        `verdict` is the proxy's own verdict, sent as `REFUSED_HEADER`.
         """
         body = f"{message}\n".encode()
-        marked = f"{REFUSED_HEADER}: {marker}\r\n" if marker else ""
+        marked = f"{REFUSED_HEADER}: {verdict}\r\n" if verdict else ""
         head = (
             f"HTTP/1.1 {status} {REASONS[status]}\r\nContent-Type: text/plain; charset=utf-8\r\n"
             f"Content-Length: {len(body)}\r\n{marked}Connection: close\r\n\r\n"
@@ -652,7 +660,7 @@ class _Connection:
                 bad.status,
                 str(bad),
                 # 403 is the one status of its own that is a verdict: an address it refused.
-                marker="refused" if bad.status == HTTPStatus.FORBIDDEN else None,
+                verdict="refused" if bad.status == HTTPStatus.FORBIDDEN else None,
             )
         finally:
             if self._origin is not None:
@@ -661,8 +669,8 @@ class _Connection:
     async def turn_away(self) -> None:
         """Answer that the proxy is full, and count the connection as turned away."""
         host, port = "?", 0
-        # The request is read first. Its target is what `answered` remembers, and closing on
-        # unread bytes would reset the connection before the browser reads the answer.
+        # The request is read first. Its target is what a set of verdicts keeps, and closing on
+        # unread bytes would reset the connection before the browser reads the reply.
         with suppress(_Bad, ValueError):
             method, target, _ = await self._head()
             parts = urlsplit(f"//{target}" if method == "CONNECT" else target)
@@ -680,8 +688,8 @@ class _Connection:
             503,
             f"the egress proxy is full: {proxy.places} connections are open and none has been "
             f"silent for {proxy.evict_floor_s:g} s, so this one waited {proxy.place_wait_s:g} s "
-            "for a place and got none. Fetch fewer pages at once.",
-            marker="full",
+            "for a place and got none; fetch fewer pages at once.",
+            verdict="full",
         )
 
     def evict(self) -> None:
@@ -697,4 +705,4 @@ class _Connection:
                 writer.transport.abort()
 
 
-__all__ = ["REFUSED_HEADER", "Answers", "EgressProxy", "is_public", "resolve_host"]
+__all__ = ["REFUSED_HEADER", "EgressProxy", "Verdicts", "is_public", "resolve_host"]

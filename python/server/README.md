@@ -80,11 +80,11 @@ A fetch the proxy refuses fails as `refused_url`, like a private URL: a 400 over
 
 A screenshot of a refused plain-HTTP page shows the proxy's refusal text, because an image carries no status.
 
-The proxy marks its own answers with an `X-Onyxweb-Egress` header. An origin can send that header on a page of its own, so the server never goes by the header alone. It asks the proxy whether it gave that answer for that host. A page that only carries the marker comes back as the page it is.
+The proxy sends its verdict on a request it stops in an `X-Onyxweb-Egress` header. An origin can send that header on a page of its own, so the server never goes by the header alone. It asks the proxy whether it gave that verdict for that host. A page that only carries the header comes back as the page it is.
 
-Each fetch has its own record of the proxy's answers, from its start to its result. The record keeps every answer for the fetch's own URLs. It keeps the last 1024 answers for other targets: a redirect's target, or another page's request. So no page can push out the answer for another fetch's own URL. A page that has the proxy refuse more than 1024 targets can push out a redirect's answer: the table below lists that fetch.
+Each fetch has its own record of the proxy's verdicts, from its start to its result. The record keeps every verdict for the fetch's own URLs. It keeps the last 1024 verdicts for other targets: a redirect's target, or another page's request. So no page can push out the verdict for another fetch's own URL. A page that has the proxy refuse more than 1024 targets can push out a redirect's verdict: the table below lists that fetch.
 
-The proxy has 64 places for each tab of `CONCURRENCY`, and never fewer than 256: 256 from 1 to 4 tabs, 640 at 10 tabs. A place serves 1 connection, and can hold 2 sockets. A connection that waits for a place holds 1 socket, and the server counts 32 such connections for each tab. So it needs 2 open files for each place, 32 for each tab and 256 more. That is 800 at 1 tab, 896 at 4 tabs and 1856 at 10 tabs.
+The proxy has 64 places for each tab of `CONCURRENCY`, and never fewer than 256: 256 from 1 to 4 tabs, 640 at 10 tabs. A place serves 1 connection, and can hold 2 sockets. A connection that waits for a place holds 1 socket. The count of waiting connections has no cap, and the server leaves room for 32 of them for each tab. So it needs 2 open files for each place, 32 for each tab and 256 more. That is 800 at 1 tab, 896 at 4 tabs and 1856 at 10 tabs.
 
 At start the server raises its soft open-file limit (`RLIMIT_NOFILE`) to that, when the limit is lower. Under a hard limit below that it does not start: it exits 1, and names the limit and `ONYXWEB_SERVER_CONCURRENCY`. Windows has no such limit, so nothing is checked there.
 
@@ -92,7 +92,7 @@ A browser keeps the connections of pages it has left, so on a busy server the pl
 
 - **Eviction.** A connection that finds no place free closes the tunnel that has been silent longest. The freed place goes to the connection that has waited longest.
 - **Floor.** The proxy keeps every tunnel until it has been silent for `MAX_TIMEOUT_MS`: 60 s by default, and never less than 30 s. A tunnel waiting on a slow answer looks idle, and the floor protects it. A lower `MAX_TIMEOUT_MS` frees places sooner, and a higher one protects slower pages.
-- **Bounded wait.** A connection waits up to 10 s for a place. The proxy then turns it away. A fetch whose own connection that was fails as `egress_full`: a 503 over HTTP, a tool error over MCP. A connection is the fetch's own when it goes to the host and port of its URL, or to where a plain-http redirect led. Case, a trailing dot and an international name do not matter.
+- **Bounded wait.** A connection waits up to 10 s for a place. The proxy then turns it away. When that connection was the fetch's own, the fetch fails as `egress_full`: a 503 over HTTP, a tool error over MCP. A connection is the fetch's own when it goes to the host and port of its URL, or to where a plain-http redirect led. Case, a trailing dot, how an IPv6 address is written, and most international names do not matter.
 - **Counters.** `/health` shows `egress_places`, the places held (`egress_held`), connections waiting (`egress_waiting`), tunnels closed to make room (`egress_evictions`) and connections turned away (`egress_turned_away`).
 
 A full proxy stops these fetches without naming them `egress_full`. The counters and the log still show each:
@@ -102,7 +102,8 @@ A full proxy stops these fetches without naming them `egress_full`. The counters
 | `timeout_ms` under 10 s | `navigation_timeout` | Its own time runs out while its connection still waits. |
 | An https redirect to a host or port that is turned away | `cdp`, a 502 | The browser reports a failed tunnel, and not which host it was for. |
 | An https host whose name the browser spells differently (a name with `ß`) | `cdp`, a 502 | The comparison follows older rules for international names. |
-| A redirect whose answer more than 1024 later answers pushed out | `cdp` over https; over http, the proxy's own 503 page, as the page | A fetch keeps the last 1024 answers for targets other than its own URLs. |
+| An https URL with an IPv4 address in short form (`https://1.1/` for 1.0.0.1) | `cdp`, a 502 | The browser writes the address in full, and the proxy compares the URL as written. |
+| A redirect whose verdict more than 1024 later verdicts pushed out | `cdp` over https; over http, the proxy's own 503 page, as the page | A fetch keeps the last 1024 verdicts for targets other than its own URLs. |
 
 Know these limits too:
 

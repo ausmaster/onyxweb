@@ -11,8 +11,8 @@ limit: a hard limit too low for the egress proxy's places exits 1 and names it.
 
 from __future__ import annotations
 
-import sys
 from subprocess import run
+from sys import executable
 from typing import Any, Final
 
 import pytest
@@ -67,7 +67,9 @@ def test_server_without_its_extra_exits_1_and_names_the_fix(
         f"import sys; sys.modules[{missing!r}] = None; from onyxweb_server.__main__ import main; "
         f"raise SystemExit(main([{command!r}]))"
     )
-    p = run([sys.executable, "-c", block], capture_output=True, text=True, timeout=60)
+    p = run(  # noqa: S603  # this interpreter, on a block of the test's own: no outside input
+        [executable, "-c", block], capture_output=True, text=True, timeout=60, check=False
+    )
     assert p.returncode == 1, p.stderr
     assert f"onyxweb-server[{extra}]" in p.stderr
     assert "Traceback" not in p.stderr

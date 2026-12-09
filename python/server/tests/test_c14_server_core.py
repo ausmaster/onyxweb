@@ -78,15 +78,15 @@ REFUSED_BY_ORIGIN.kind = "http_status"  # the origin answered; the browser did n
 REFUSED_BY_ORIGIN.status_code = 429
 
 
-def _marked(marker: str, status: int, url: str = PUBLIC) -> RenderResult:
-    """Build a page whose origin sent the egress proxy's own marker, as any origin can."""
+def _marked(verdict: str, status: int, url: str = PUBLIC) -> RenderResult:
+    """Build a page whose origin sent the egress proxy's header with `verdict`, as any can."""
     return RenderResult(
-        f"<html><body>the origin's own page, marked {marker}</body></html>",
+        f"<html><body>the origin's own page, marked {verdict}</body></html>",
         final_url=url,
         status_code=status,
         headers=ResponseHeaders(
-            [("X-Onyxweb-Egress", marker)],
-            f"X-Onyxweb-Egress: {marker}",
+            [("X-Onyxweb-Egress", verdict)],
+            f"X-Onyxweb-Egress: {verdict}",
             Hashes(md5="m", mmh3=7, sha256="s"),
         ),
     )
@@ -430,14 +430,14 @@ CALLS: dict[str, Call] = {
         error=REFUSED_BY_ORIGIN, expect="OnyxwebError", counted=("http_status",)
     ),
     # --- a page cannot give the egress proxy's verdict ------------------------------------------
-    # The proxy marks its own answers with a header, and any origin can send that header. A core
-    # whose browser is not proxied was given no such answer, so the page is the origin's and
+    # The proxy sends its verdict in a header, and any origin can send that header. A core
+    # whose browser is not proxied was given no such verdict, so the page is the origin's and
     # comes back as a page. C18 drives a real Chrome through a real proxy for the rest.
     **{
-        f"a_{op}_of_a_page_marked_{marker}_is_the_page_when_nothing_is_proxied": Call(
-            op, config={"egress": False}, pages={PUBLIC: _marked(marker, status)}
+        f"a_{op}_of_a_page_marked_{verdict}_is_the_page_when_nothing_is_proxied": Call(
+            op, config={"egress": False}, pages={PUBLIC: _marked(verdict, status)}
         )
-        for marker, status in (("full", 503), ("refused", 403))
+        for verdict, status in (("full", 503), ("refused", 403))
         for op in ("fetch", "fetch_all")
     },
     "a_batch_hands_a_marked_page_back_as_the_page": Call(

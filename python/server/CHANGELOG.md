@@ -28,19 +28,25 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
 - A full egress proxy no longer leaves a connection waiting without limit, which a busy server
   showed as `navigation_timeout` on fast pages. A connection that finds no place free closes
   the tunnel silent longest, and the freed place goes to the connection that has waited longest.
-- The proxy never closes a tunnel a fetch may still wait on. It keeps each tunnel until it has
-  been silent for `ONYXWEB_SERVER_MAX_TIMEOUT_MS` (60 s by default), and never for less than
-  30 s.
+- The proxy keeps each tunnel until it has been silent for `ONYXWEB_SERVER_MAX_TIMEOUT_MS` (60 s
+  by default), and never for less than 30 s. That covers a fetch's wait for its page. It does
+  not cover the settle that follows (`wait_ms`, up to 30 s). A tunnel silent through all of
+  that can be closed on a full proxy.
 - The wait for a place is bounded at 10 s. The proxy then answers `503` marked
   `X-Onyxweb-Egress: full`, and logs `egress full: turned away host:port`. A page's own request
   that is turned away fails alone, and the page loads without it.
 - A page whose origin sends `X-Onyxweb-Egress: refused` is no longer reported as `refused_url`.
-  The server asks the proxy whether it gave that answer for that host. A page that only carries
-  the marker comes back as the page.
+  The server asks the proxy whether it gave that verdict for that host. A page that only carries
+  the header comes back as the page.
 - `EgressProxy.aclose()` ends every connection the proxy is serving and closes each of their
   sockets, also behind a peer that is not reading. From Python 3.12 such a peer kept `aclose()`
   from returning. A connection accepted as `aclose()` is called is closed unserved. A connection
   asyncio accepted and never hands over stays open until it is garbage collected.
+- An https URL that writes an IPv6 address in full (`[2606:4700:4700:0:0:0:0:1111]`) is named
+  for the proxy's verdict, as the same URL written compressed is. The browser sends the address
+  compressed, and the proxy compares both sides in that form.
+- The proxy's 503 text and the `egress_full` message each say the cause and the way out in 1
+  sentence.
 
 ### Added
 - `egress_full`: what a fetch fails as when a full proxy turned its own connection away. It is a
@@ -51,11 +57,11 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
 - `EgressProxy(places=, evict_floor_s=, place_wait_s=)` set its 3 numbers, which are attributes
   of the same names. `held`, `waiting`, `evictions` and `turned_away` read its state. A
   `ServerCore` raises its proxy's `evict_floor_s` to its longest navigation budget.
-- `EgressProxy.answers(urls)` opens a set of the answers the proxy gives while a fetch of
-  `urls` runs. `Answers.answered(marker, url)` asks it whether the proxy refused (`refused`) or
-  turned away (`full`) a connection for that URL's host and port. A set keeps every answer for
+- `EgressProxy.verdicts(urls)` opens a set of the verdicts the proxy gives while a fetch of
+  `urls` runs. `Verdicts.gave(verdict, url)` asks it whether the proxy refused (`refused`) or
+  turned away (`full`) a connection for that URL's host and port. A set keeps every verdict for
   its own URLs, and the last 1024 for other targets. So no page can push out another fetch's
-  answer for its own URL. A page can push out an answer for a redirect's target, by having the
+  verdict for its own URL. A page can push out a verdict for a redirect's target, by having the
   proxy refuse more than 1024 targets while that fetch runs.
 
 ## [0.1.3] - 2026-11-24

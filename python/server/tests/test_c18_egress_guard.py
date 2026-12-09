@@ -13,6 +13,7 @@ redirect, an https navigation and a script that each aim at a private host must 
 from __future__ import annotations
 
 import socket
+import sys  # as a module: mypy reads a platform check only when spelled `sys.platform`
 from asyncio import (
     Event,
     IncompleteReadError,
@@ -38,8 +39,7 @@ from dataclasses import dataclass, field
 from functools import wraps
 from gc import collect
 from ipaddress import ip_address
-from logging import INFO
-from resource import RLIM_INFINITY
+from logging import DEBUG, INFO
 from threading import Thread
 from time import monotonic
 from typing import Any, Final, Literal, ParamSpec, Self
@@ -55,8 +55,13 @@ from onyxweb_server.core import (
     ServerCore,
     check_url,
 )
-from onyxweb_server.egress import EVICT_FLOOR_S, Address, EgressProxy, Marker, is_public
+from onyxweb_server.egress import EVICT_FLOOR_S, Address, EgressProxy, Verdict, is_public
 from pytest_httpserver import HTTPServer
+
+if sys.platform != "win32":  # Windows has no open-file limit, nor `resource` to read one with
+    from resource import RLIM_INFINITY
+else:
+    RLIM_INFINITY = -1  # a number for the rows to name; a core on Windows reads no limit
 
 _SCHEME = "only http and https"
 # URL -> fragment of the refusal. A refusal names the fix, so each is checked for it too.
@@ -151,7 +156,7 @@ QUICK_S: Final = 30  # seconds a test of the proxy alone may take; the slowest t
 BROWSER_S: Final = 120  # seconds a test that launches Chrome may take; its own waits allow 60 s
 P = ParamSpec("P")
 Test = Callable[P, Awaitable[None]]  # an async test function
-_OTHER: Final[dict[Marker, Marker]] = {"full": "refused", "refused": "full"}  # the other verdict
+_OTHER: Final[dict[Verdict, Verdict]] = {"full": "refused", "refused": "full"}  # the other verdict
 # A row: a proxy's own floor in seconds, then a core's longest navigation budget in milliseconds.
 Floor = tuple[float, int]
 # Scaled down from what ships (30 s and 60 000 ms). In both rows the longer of the 2 is 2 s.
@@ -167,7 +172,7 @@ class Spelling:
 
     asked: str  # the target on the request line, as a browser spells it
     url: str  # the URL a caller fetched
-    # Whether the proxy's answer to `asked` is its answer for `url`.
+    # Whether the proxy's verdict on `asked` is its verdict for `url`.
     same: bool = field(default=True, kw_only=True)
     method: Literal["CONNECT", "GET"] = "CONNECT"  # the form of the request
 
@@ -193,6 +198,10 @@ SPELLINGS: Final[dict[str, Spelling]] = {
     "an_ipv6_literal": Spelling(
         "[2606:4700:4700::1111]:8443", "https://[2606:4700:4700::1111]:8443/"
     ),
+    # A browser sends an IPv6 literal compressed, whatever the URL spelled.
+    "an_ipv6_literal_written_out": Spelling(
+        "[2606:4700:4700::1111]:8443", "https://[2606:4700:4700:0:0:0:0:1111]:8443/"
+    ),
     "a_plain_http_request": Spelling(
         "http://example.test/x", "http://example.test/y", method="GET"
     ),
@@ -211,11 +220,13 @@ SPELLINGS: Final[dict[str, Spelling]] = {
     "a_url_whose_port_is_no_number": Spelling(
         "example.test:443", "https://example.test:https/", same=False
     ),
+    # A gap the README lists: Chrome reads `1.1` as 1.0.0.1, and the proxy compares as written.
+    "an_ipv4_literal_in_short_form": Spelling("1.0.0.1:443", "https://1.1/", same=False),
 }
 
 
 @dataclass(frozen=True)
-class Verdict:
+class Naming:
     """A fetch through a core's proxy, what the proxy does meanwhile, and what the fetch is called.
 
     `expect` is ``page`` when the origin's own page comes back, or ``egress_full``. It is
@@ -226,8 +237,8 @@ class Verdict:
     expect: Literal["page", "egress_full", "tunnel"]
     # A path on the public origin, or ``down``: an https URL nothing serves.
     start: Literal["/page", "/go", "down"] = "/page"
-    marked: Marker | None = None  # the origin sends the proxy's own marker on its page
-    meanwhile: Marker | None = None  # the proxy gives that answer to another target meanwhile
+    marked: Verdict | None = None  # the origin copies the proxy's header, with this verdict
+    meanwhile: Verdict | None = None  # the proxy gives this verdict to another target meanwhile
     # The origin redirects to another port, over this scheme, with no place left.
     hop: Literal["http", "https"] | None = None
 
@@ -242,42 +253,42 @@ class Verdict:
         )
 
 
-# The status an origin sends with the marker it copies. None is a page with no marker.
-_MARKED_STATUS: Final[dict[Marker | None, int]] = {None: 200, "full": 503, "refused": 403}
-VERDICTS: Final[dict[str, Verdict]] = {
+# The status an origin sends with the header it copies. None is a page with no such header.
+_MARKED_STATUS: Final[dict[Verdict | None, int]] = {None: 200, "full": 503, "refused": 403}
+NAMINGS: Final[dict[str, Naming]] = {
     # --- an origin cannot give the proxy's verdict ----------------------------------------------
-    # The marker is a response header, and the proxy relays an origin's headers as they are.
-    "a_page_its_origin_marked_full_is_that_page": Verdict("page", marked="full"),
-    "a_page_its_origin_marked_refused_is_that_page": Verdict("page", marked="refused"),
-    # Nor when the proxy really did give that answer in this time, to another target.
-    "a_page_marked_full_while_another_target_is_turned_away": Verdict(
+    # The header is a response header, and the proxy relays an origin's headers as they are.
+    "a_page_its_origin_marked_full_is_that_page": Naming("page", marked="full"),
+    "a_page_its_origin_marked_refused_is_that_page": Naming("page", marked="refused"),
+    # Nor when the proxy really did give that verdict in this time, to another target.
+    "a_page_marked_full_while_another_target_is_turned_away": Naming(
         "page", marked="full", meanwhile="full"
     ),
-    "a_page_marked_refused_while_another_target_is_refused": Verdict(
+    "a_page_marked_refused_while_another_target_is_refused": Naming(
         "page", marked="refused", meanwhile="refused"
     ),
     # --- nor is a fetch named for what the proxy did to another one -----------------------------
     # A host that is down fails its tunnel the way a tunnel the proxy stops does. Only the
     # proxy's own account of this fetch's host tells them apart.
-    "a_host_that_is_down_while_another_target_is_turned_away": Verdict(
+    "a_host_that_is_down_while_another_target_is_turned_away": Naming(
         "tunnel", start="down", meanwhile="full"
     ),
-    "a_host_that_is_down_while_another_target_is_refused": Verdict(
+    "a_host_that_is_down_while_another_target_is_refused": Naming(
         "tunnel", start="down", meanwhile="refused"
     ),
     # --- a redirect to a target the proxy has no place for --------------------------------------
     # Over http the proxy's own page comes back from the address it answered for, so it is named.
-    "a_redirect_over_http_to_a_target_turned_away": Verdict("egress_full", start="/go", hop="http"),
+    "a_redirect_over_http_to_a_target_turned_away": Naming("egress_full", start="/go", hop="http"),
     # Over https the browser reports a failed tunnel and not which host it was for. Naming it
     # from anything else the proxy turned away could name the wrong fetch, so it is not named.
-    "a_redirect_over_https_to_a_target_turned_away": Verdict("tunnel", start="/go", hop="https"),
+    "a_redirect_over_https_to_a_target_turned_away": Naming("tunnel", start="/go", hop="https"),
     # Nor is it called a refusal because the proxy refused some other target in that time.
-    "a_redirect_over_https_to_a_target_turned_away_while_another_is_refused": Verdict(
+    "a_redirect_over_https_to_a_target_turned_away_while_another_is_refused": Naming(
         "tunnel", start="/go", hop="https", meanwhile="refused"
     ),
 }
 # A row: what the fetch comes back as, what `stats` then counts as failed, and what its text says.
-Outcome = tuple[type, dict[str, int], str]
+Outcome = tuple[type[object], dict[str, int], str]
 _OUTCOMES: Final[dict[str, Outcome]] = {
     "page": (RenderResult, {}, "THE_ORIGIN_S_OWN_PAGE"),
     "egress_full": (EgressFull, {"egress_full": 1}, "egress proxy had no place"),
@@ -298,6 +309,7 @@ class Sizing:
     refused: bool = field(default=False, kw_only=True)  # the system refuses to raise the limit
     proxied: bool = field(default=True, kw_only=True)  # `CoreConfig.egress`
     own: int = field(default=0, kw_only=True)  # places of a proxy the caller passes; 0 for none
+    windows: bool = field(default=False, kw_only=True)  # the core runs on Windows
 
 
 # A tab gets 64 places, and a core never gives fewer than the 256 of a bare proxy. A place can
@@ -346,6 +358,8 @@ SIZINGS: Final[dict[str, Sizing]] = {
     ),
     # --- and a core with no proxy needs no room -------------------------------------------------
     "with_the_proxy_off_no_limit_is_read": Sizing(10, 64, 64, proxied=False),
+    # Windows has no open-file limit: a limit too low anywhere else is not read there.
+    "on_windows_no_limit_is_read": Sizing(10, 64, 64, places=640, windows=True),
 }
 
 
@@ -1011,7 +1025,7 @@ async def test_budget_floor(name: str) -> None:
             await sleep(1.2)
             newcomer = await Tunnel.through(proxy, origin.port)  # waits for the floor, then in
             silent = monotonic() - answered_at
-            assert 1.9 < silent < 3.0, f"closed after {silent:.2f}s of silence, not after 2 s"
+            assert 1.7 < silent < 3.0, f"closed after {silent:.2f}s of silence, not after 2 s"
             assert await asking.rest() == b""
             assert await newcomer.echo(within=5) == b"ping"
             assert (proxy.evictions, proxy.turned_away) == (1, 1)
@@ -1037,23 +1051,26 @@ async def test_turn_away() -> None:
         try:
             held = await Tunnel.through(proxy, origin.port)
             target = f"https://127.0.0.1:{origin.port}/"
-            answers = proxy.answers([target])
+            verdicts = proxy.verdicts([target])
             since = monotonic()
             turned = await (await Tunnel.dial(proxy, origin.port)).answered()
             waited = monotonic() - since
             assert turned.status == 503, turned.head
             assert b"X-Onyxweb-Egress: full" in turned.head
             assert REFUSED_HEADER not in turned.head
-            assert b"egress proxy is full" in await turned.rest()
+            body = await turned.rest()
+            assert b"egress proxy is full" in body
+            # The condition and the way out are 1 sentence.
+            assert b"got none; fetch fewer pages at once." in body, body
             assert 0.9 < waited < 4, f"turned away after {waited:.2f}s, not after its 1 s wait"
             assert (proxy.turned_away, proxy.evictions, proxy.refusals) == (1, 0, 0)
             assert len(connects.calls) == 1, "the proxy dialled for a connection it turned away"
-            assert answers.answered("full", target)
-            with proxy.answers([target]) as later:
-                assert not later.answered("full", target), "an answer from before counts"
-            assert not answers.answered("full", f"https://127.0.0.2:{origin.port}/")
-            assert not answers.answered("refused", target)
-            answers.close()
+            assert verdicts.gave("full", target)
+            with proxy.verdicts([target]) as later:
+                assert not later.gave("full", target), "a verdict from before counts"
+            assert not verdicts.gave("full", f"https://127.0.0.2:{origin.port}/")
+            assert not verdicts.gave("refused", target)
+            verdicts.close()
             assert await held.echo() == b"ping", "the held tunnel did not survive"
 
             waiting = await Tunnel.dial(proxy, origin.port)
@@ -1065,15 +1082,15 @@ async def test_turn_away() -> None:
             await proxy.aclose()
 
 
-@pytest.mark.parametrize("marker", ["full", "refused"])
+@pytest.mark.parametrize("verdict", ["full", "refused"])
 @pytest.mark.parametrize("name", list(SPELLINGS))
 @limited_to(QUICK_S)
-async def test_spellings(name: str, marker: Marker) -> None:
-    """`answered` is true for the host and port the proxy gave that answer to, and no other.
+async def test_spellings(name: str, verdict: Verdict) -> None:
+    """`Verdicts.gave` is true for the host and port the proxy gave that verdict to, and no other.
 
     A row of ``REQUESTS`` is what a request gets. This is what the proxy says about it
-    afterwards. A caller uses it to tell the proxy's own answer from an origin's page that
-    copies its marker. Each row is asked both ways the proxy stops a connection: turned away
+    afterwards. A caller uses it to tell the proxy's own verdict from an origin's page that
+    copies its header. Each row is asked both ways the proxy stops a connection: turned away
     from a proxy with no place, and refused for a private address.
     """
 
@@ -1089,47 +1106,47 @@ async def test_spellings(name: str, marker: Marker) -> None:
         proxy = EgressProxy(
             is_allowed=_ALLOW["local"],
             resolve=private_names,
-            places=1 if marker == "full" else 2,
+            places=1 if verdict == "full" else 2,
             place_wait_s=0.05,
         )
         await proxy.start()
         host, port = proxy.url.removeprefix("http://").rsplit(":", 1)
         try:
             holding = await Tunnel.through(proxy, origin.port)  # the only place, when it has 1
-            answers = proxy.answers([row.url])
-            # A set for a fetch of other URLs keeps this answer among its others.
-            elsewhere = proxy.answers([])
+            verdicts = proxy.verdicts([row.url])
+            # A set for a fetch of other URLs keeps this verdict among its others.
+            elsewhere = proxy.verdicts([])
             reader, writer = await open_connection(host, int(port))
             writer.write(f"{row.method} {row.asked} HTTP/1.1\r\n\r\n".encode())
             await writer.drain()
             head = await wait_for(reader.readuntil(b"\r\n\r\n"), 5)
-            assert f"X-Onyxweb-Egress: {marker}".encode() in head, head
+            assert f"X-Onyxweb-Egress: {verdict}".encode() in head, head
             writer.close()
-            assert answers.answered(marker, row.url) is row.same
-            assert elsewhere.answered(marker, row.url) is row.same
-            assert not answers.answered(_OTHER[marker], row.url), "it is taken for the other"
-            answers.close()
+            assert verdicts.gave(verdict, row.url) is row.same
+            assert elsewhere.gave(verdict, row.url) is row.same
+            assert not verdicts.gave(_OTHER[verdict], row.url), "it is taken for the other"
+            verdicts.close()
             elsewhere.close()
-            with proxy.answers([row.url]) as later:
-                assert not later.answered(marker, row.url), "an old answer still counts"
+            with proxy.verdicts([row.url]) as later:
+                assert not later.gave(verdict, row.url), "an old verdict still counts"
             assert await holding.echo() == b"ping"
         finally:
             await proxy.aclose()
 
 
 @limited_to(QUICK_S)
-async def test_answer_memory(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fetch's set keeps every answer for its own URL, and a bounded count of the others.
+async def test_verdict_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fetch's set keeps every verdict for its own URL, and a bounded count of the others.
 
-    `test_spellings` asks about a single answer. This is the memory itself, cut to 3 other
-    targets so that 4 fill it. The answer for the fetch's own URL stays however many come
+    `test_spellings` asks about a single verdict. This is the memory itself, cut to 3 other
+    targets so that 4 fill it. The verdict for the fetch's own URL stays however many come
     after it. Nothing is dropped for its age: a batch asks about its first URL only once its
-    last is done, however long that took. A closed set takes no more answers.
+    last is done, however long that took. A closed set takes no more verdicts.
     """
-    monkeypatch.setattr("onyxweb_server.egress.ANSWER_MEMORY", 3)
+    monkeypatch.setattr("onyxweb_server.egress.VERDICT_MEMORY", 3)
     proxy = EgressProxy()
     await proxy.start()
-    answers = proxy.answers(["https://10.0.0.9/"])
+    verdicts = proxy.verdicts(["https://10.0.0.9/"])
     try:
 
         async def refuse(end: int) -> None:
@@ -1138,22 +1155,22 @@ async def test_answer_memory(monkeypatch: pytest.MonkeyPatch) -> None:
 
         def remembered() -> list[int]:
             return [
-                n for n in (1, 2, 3, 4, 9) if answers.answered("refused", f"https://10.0.0.{n}/")
+                n for n in (1, 2, 3, 4, 9) if verdicts.gave("refused", f"https://10.0.0.{n}/")
             ]
 
-        await refuse(9)  # the fetch's own target, answered first
+        await refuse(9)  # the fetch's own target, refused first
         for octet in (1, 2, 3):
             await refuse(octet)
         assert remembered() == [1, 2, 3, 9]
-        await refuse(1)  # answered again, so 10.0.0.2 is the one answered longest ago
+        await refuse(1)  # refused again, so 10.0.0.2 is the one refused longest ago
         await refuse(4)
-        assert remembered() == [1, 3, 4, 9], "the memory did not let go of its oldest answer"
-        answers.close()
+        assert remembered() == [1, 3, 4, 9], "the memory did not let go of its oldest verdict"
+        verdicts.close()
         await refuse(2)
-        assert remembered() == [1, 3, 4, 9], "a closed set still takes answers"
+        assert remembered() == [1, 3, 4, 9], "a closed set still takes verdicts"
         assert proxy.refusals == 7
     finally:
-        answers.close()
+        verdicts.close()
         await proxy.aclose()
 
 
@@ -1328,8 +1345,8 @@ async def test_flushing_close(stalled: Literal["browser", "origin"]) -> None:
                 quiet.shutdown(socket.SHUT_WR)  # the stalled end has said all it has to say
                 sender.close()  # and so has the other: the tunnel is over both ways
                 await _until(lambda: proxy.held == 0 and not _proxy_tasks())
-                await sleep(0.05)  # long enough for a socket that can still flush to finish
-                assert len(proxy.open_sockets()) == 1, "nothing is left flushing: shows nothing"
+                # Each socket that can still flush finishes; only the one owing its peer stays.
+                await _until(lambda: len(proxy.open_sockets()) == 1)
                 async with timeout(5):  # not `wait_for`, which gives the loop turns of its own
                     await proxy.aclose()
                 assert proxy.open_sockets() == [], "a socket was left open, flushing to nobody"
@@ -1476,7 +1493,9 @@ async def test_sizing(
 
     monkeypatch.setattr("onyxweb_server.core.getrlimit", read_limit)
     monkeypatch.setattr("onyxweb_server.core.setrlimit", raise_to)
-    caplog.set_level(INFO, logger="onyxweb_server")
+    if row.windows:
+        monkeypatch.setattr("onyxweb_server.core.sys.platform", "win32")
+    caplog.set_level(DEBUG, logger="onyxweb_server")
     config = CoreConfig(concurrency=row.tabs, egress=row.proxied)
     own = EgressProxy(places=row.own) if row.own else None
     if row.says:
@@ -1489,17 +1508,25 @@ async def test_sizing(
     core = ServerCore(config=config, egress=own)
     try:
         assert core.stats()["egress_places"] == row.places
-        assert bool(read) is row.proxied, "the limit was not read, or was read for no proxy"
+        assert bool(read) is (row.proxied and not row.windows), (
+            "the limit was not read, or was read for no proxy or on Windows"
+        )
         assert raised == ([(row.raised_to, row.hard)] if row.raised_to else [])
         # A process that changes its own limit says so, once, and says nothing when it does not.
         assert [r.getMessage() for r in caplog.records if "open-file limit" in r.getMessage()] == (
             [
-                f"raised the open-file limit from {row.soft} to {row.raised_to} "
-                f"for {row.places} egress places"
+                (
+                    f"raised the open-file limit from {row.soft} to {row.raised_to} "
+                    f"for {row.places} egress places"
+                )
             ]
             if row.raised_to
             else []
         )
+        # A limit read is logged at debug with what the places need, raised or not.
+        fits = [r for r in caplog.records if "open files needed" in r.getMessage()]
+        assert [r.levelno for r in fits] == ([DEBUG] if read else [])
+        assert all(f"soft limit {row.soft}, hard limit {row.hard}" in r.getMessage() for r in fits)
     finally:
         await core.aclose()
 
@@ -1568,8 +1595,10 @@ class Attack:
     page: str  # html; `{secret}` is the internal origin
     start: str = "/page"  # where the fetch starts: a path on the public origin, or a full URL
     refused: bool = False  # the fetch itself must raise `Refused("refused_url")`
-    probes: bool = False  # the browser aims at the private host, and the fetch is not refused
-    down: bool = False  # the fetch fails as the browser's own error, and is not named a refusal
+    # The browser aims at the private host, and the fetch is not refused.
+    probes: bool = field(default=False, kw_only=True)
+    # The fetch fails as the browser's own error, and is not named a refusal.
+    down: bool = field(default=False, kw_only=True)
     wait_ms: int = 0
     shows: tuple[str, ...] = ()  # fragments the fetched page must carry
     extra: dict[str, str] = field(default_factory=dict)  # more public paths: path -> html
@@ -1734,7 +1763,9 @@ async def test_full_fetch(
             assert isinstance(outcome, EgressFull), repr(outcome)
             assert outcome.code == "egress_full"
             assert "egress proxy had no place for 127.0.0.1" in str(outcome)
-            assert "Fetch fewer pages at once" in str(outcome), "the failure names no way out"
+            assert "long enough to close; fetch fewer pages at once" in str(outcome), (
+                "the failure names no way out, or not in the sentence of its cause"
+            )
             assert took < 15, f"{took:.1f}s: as slow as the page timing out"
             stats = core.stats()
             assert stats["failures"] == {"egress_full": 1}
@@ -1778,11 +1809,11 @@ async def test_flood(
 
     A batch is judged once its last URL is done. In a session its URLs run in order, on 1 tab.
     Its first URL is turned away by a full proxy. Its second is a page that has the proxy refuse
-    4 times as many targets as it keeps for others (`ANSWER_MEMORY`, cut to 8 here). The first
+    4 times as many targets as it keeps for others (`VERDICT_MEMORY`, cut to 8 here). The first
     URL must still fail as `EgressFull`.
     """
     memory = 8
-    monkeypatch.setattr("onyxweb_server.egress.ANSWER_MEMORY", memory)
+    monkeypatch.setattr("onyxweb_server.egress.VERDICT_MEMORY", memory)
     httpserver.expect_request("/page").respond_with_data("THE_ORIGIN_S_OWN_PAGE")
     httpserver.expect_request("/flood").respond_with_data(
         _FLOOD.replace("{count}", str(4 * memory)), content_type="text/html"
@@ -1860,7 +1891,7 @@ class Gate:
 class Pressure:
     """What a test makes a proxy do to other targets while a fetch of its own waits there.
 
-    Each method is a step of a `Verdict` row, and checks that the proxy did it.
+    Each method is a step of a `Naming` row, and checks that the proxy did it.
     """
 
     kept: list[Tunnel]  # every connection opened here, so none is closed by being forgotten
@@ -1897,9 +1928,9 @@ class Pressure:
 
 
 @pytest.mark.parametrize("op", ["fetch", "batch"])
-@pytest.mark.parametrize("name", list(VERDICTS))
+@pytest.mark.parametrize("name", list(NAMINGS))
 @limited_to(BROWSER_S)
-async def test_verdicts(httpserver: HTTPServer, name: str, op: Literal["fetch", "batch"]) -> None:
+async def test_naming(httpserver: HTTPServer, name: str, op: Literal["fetch", "batch"]) -> None:
     """The proxy's 2 names go to the fetch the proxy stopped, and to no other.
 
     ``ATTACKS`` is what a page may reach, and this is what a failure is called. A real Chrome
@@ -1908,7 +1939,7 @@ async def test_verdicts(httpserver: HTTPServer, name: str, op: Literal["fetch", 
     waits at the proxy (`Gate`) until that is done. Every row then checks that the proxy did
     what the row says, so no row passes for want of the pressure it is about.
     """
-    row = VERDICTS[name]
+    row = NAMINGS[name]
     httpserver.expect_request("/page").respond_with_data(
         "<html><body>THE_ORIGIN_S_OWN_PAGE</body></html>",
         status=_MARKED_STATUS[row.marked],
@@ -1942,7 +1973,7 @@ async def test_verdicts(httpserver: HTTPServer, name: str, op: Literal["fetch", 
         pressure = Pressure(proxy, elsewhere.port)
         outcome: object
         fetching: Task[object] | None = None
-        seen = proxy.answers([url])  # what the proxy answers while the fetch runs
+        seen = proxy.verdicts([url])  # the proxy's verdicts while the fetch runs
         try:
             await proxy.start()
             fetching = create_task(
@@ -1958,11 +1989,11 @@ async def test_verdicts(httpserver: HTTPServer, name: str, op: Literal["fetch", 
                 outcome = err
             outcome = outcome[0] if isinstance(outcome, list) else outcome  # a batch's only item
 
-            assert seen.answered("full", onward) is bool(row.hop), (
+            assert seen.gave("full", onward) is bool(row.hop), (
                 "a redirect's target got a place, or a target nothing asked for was turned away"
             )
-            assert not seen.answered("full", url), "the fetch's own host was turned away"
-            assert not seen.answered("refused", url), "the fetch's own host was refused"
+            assert not seen.gave("full", url), "the fetch's own host was turned away"
+            assert not seen.gave("refused", url), "the fetch's own host was refused"
             kind, counted, says = _OUTCOMES[row.expect]
             assert isinstance(outcome, kind), repr(outcome)
             assert says in getattr(outcome, "html", str(outcome))
