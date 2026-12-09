@@ -34,6 +34,7 @@ from pydantic import ValidationError
 from onyxweb_server.egress import (
     MAX_CONNECTIONS,
     REFUSED_HEADER,
+    Answers,
     EgressProxy,
     Marker,
     is_public,
@@ -616,22 +617,29 @@ class ClientPool:
 
 
 class _EgressWatch:
-    """What the egress proxy did to a navigation since this watch was taken.
+    """What the egress proxy did to the navigations of a fetch, while the watch is open.
 
     The proxy answers a plain-HTTP request it refuses, or has no place for, with a marked page
     of its own. An origin can send the same marker. An HTTPS navigation the proxy stops comes
     back only as a tunnel failure. A host that is down gives the same failure, and the browser
     does not say which host of a redirect failed. So a fetch is named for a verdict only on the
-    proxy's own record. The record is of that verdict, given to the fetch's host and port in
-    this time.
+    proxy's own record.
+
+    The record is of that verdict, given to the fetch's host and port while the watch was open.
+    It is the fetch's own set of answers, so no other page can push it out.
     """
 
-    _proxy: EgressProxy | None
-    _since: float
+    _answers: Answers | None
 
-    def __init__(self, proxy: EgressProxy | None) -> None:
-        self._proxy = proxy
-        self._since = monotonic()
+    def __init__(self, proxy: EgressProxy | None, urls: Iterable[str]) -> None:
+        self._answers = None if proxy is None else proxy.answers(list(urls))
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._answers is not None:
+            self._answers.close()
 
     def gave(self, marker: Marker, url: str, item: object) -> bool:
         """Tell whether the proxy gave `marker` to the navigation behind `item`.
@@ -641,19 +649,19 @@ class _EgressWatch:
             url: The URL that was fetched.
             item: What the fetch came back as, a result or an error.
         """
-        if (proxy := self._proxy) is None:
+        if (answers := self._answers) is None:
             return False
         if isinstance(item, FetchResult):
             item = item.html
         if isinstance(item, RenderResult):
             # The proxy's own page comes back from the address it answered for.
-            return item.headers.get(REFUSED_HEADER) == marker and proxy.answered(
-                marker, item.final_url, self._since
+            return item.headers.get(REFUSED_HEADER) == marker and answers.answered(
+                marker, item.final_url
             )
         return (
             isinstance(item, onyxweb.OnyxwebError)
             and "ERR_TUNNEL_CONNECTION_FAILED" in str(item)
-            and proxy.answered(marker, url, self._since)
+            and answers.answered(marker, url)
         )
 
     @staticmethod
@@ -1146,17 +1154,23 @@ class ServerCore:
                     return refusal
                 return None
 
-            watch = _EgressWatch(self._egress)
-            verdicts = await gather(*(to_thread(verdict, url) for url in urls))
-            allowed = [url for url, refusal in zip(urls, verdicts, strict=True) if refusal is None]
-            fetched = await self._batch(allowed, options, wanted, held, session) if allowed else []
-            pending = iter(fetched)
-            results: list[RenderResult | Exception] = []
-            for url, refusal in zip(urls, verdicts, strict=True):
-                item = refusal if refusal is not None else next(pending)
-                if watch.gave("full", url, item):
-                    item = watch.fullness(url)
-                results.append(watch.refusal(url) if watch.gave("refused", url, item) else item)
+            with _EgressWatch(self._egress, urls) as watch:
+                verdicts = await gather(*(to_thread(verdict, url) for url in urls))
+                allowed = [
+                    url for url, refusal in zip(urls, verdicts, strict=True) if refusal is None
+                ]
+                fetched = (
+                    await self._batch(allowed, options, wanted, held, session) if allowed else []
+                )
+                pending = iter(fetched)
+                results: list[RenderResult | Exception] = []
+                for url, refusal in zip(urls, verdicts, strict=True):
+                    item = refusal if refusal is not None else next(pending)
+                    if watch.gave("full", url, item):
+                        item = watch.fullness(url)
+                    results.append(
+                        watch.refusal(url) if watch.gave("refused", url, item) else item
+                    )
             if views is None:
                 return call.done(results)
             return call.done(await to_thread(_select_each, results, views))
@@ -1218,27 +1232,27 @@ class ServerCore:
         or a plain-http redirect to one. One it had no place for is `EgressFull`.
         """
         await to_thread(self._guard, url)
-        watch = _EgressWatch(self._egress)
-        try:
-            client = await self._pool.get(options.engine)
+        with _EgressWatch(self._egress, [url]) as watch:
             try:
-                result = await do(client)
-            except onyxweb.ChromeExitedError:
-                if not retry:
-                    raise
-                self._retries += 1
-                result = await do(await self._pool.get(options.engine))
-        except onyxweb.OnyxwebError as err:
-            if watch.gave("full", url, err):
-                raise watch.fullness(url) from err
-            if watch.gave("refused", url, err):
-                raise watch.refusal(url) from err
-            raise
-        if watch.gave("full", url, result):
-            raise watch.fullness(url)
-        if watch.gave("refused", url, result):
-            raise watch.refusal(url)
-        return result
+                client = await self._pool.get(options.engine)
+                try:
+                    result = await do(client)
+                except onyxweb.ChromeExitedError:
+                    if not retry:
+                        raise
+                    self._retries += 1
+                    result = await do(await self._pool.get(options.engine))
+            except onyxweb.OnyxwebError as err:
+                if watch.gave("full", url, err):
+                    raise watch.fullness(url) from err
+                if watch.gave("refused", url, err):
+                    raise watch.refusal(url) from err
+                raise
+            if watch.gave("full", url, result):
+                raise watch.fullness(url)
+            if watch.gave("refused", url, result):
+                raise watch.refusal(url)
+            return result
 
     async def _session_fetch(
         self, sid: str, held: _HeldSession, url: str, options: FetchOptions, wanted: dict[str, Any]

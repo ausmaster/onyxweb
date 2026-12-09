@@ -1036,6 +1036,8 @@ async def test_turn_away() -> None:
         await proxy.start()
         try:
             held = await Tunnel.through(proxy, origin.port)
+            target = f"https://127.0.0.1:{origin.port}/"
+            answers = proxy.answers([target])
             since = monotonic()
             turned = await (await Tunnel.dial(proxy, origin.port)).answered()
             waited = monotonic() - since
@@ -1046,11 +1048,12 @@ async def test_turn_away() -> None:
             assert 0.9 < waited < 4, f"turned away after {waited:.2f}s, not after its 1 s wait"
             assert (proxy.turned_away, proxy.evictions, proxy.refusals) == (1, 0, 0)
             assert len(connects.calls) == 1, "the proxy dialled for a connection it turned away"
-            target = f"https://127.0.0.1:{origin.port}/"
-            assert proxy.answered("full", target, since)
-            assert not proxy.answered("full", target, monotonic()), "an answer from before counts"
-            assert not proxy.answered("full", f"https://127.0.0.2:{origin.port}/", since)
-            assert not proxy.answered("refused", target, since)
+            assert answers.answered("full", target)
+            with proxy.answers([target]) as later:
+                assert not later.answered("full", target), "an answer from before counts"
+            assert not answers.answered("full", f"https://127.0.0.2:{origin.port}/")
+            assert not answers.answered("refused", target)
+            answers.close()
             assert await held.echo() == b"ping", "the held tunnel did not survive"
 
             waiting = await Tunnel.dial(proxy, origin.port)
@@ -1093,16 +1096,22 @@ async def test_spellings(name: str, marker: Marker) -> None:
         host, port = proxy.url.removeprefix("http://").rsplit(":", 1)
         try:
             holding = await Tunnel.through(proxy, origin.port)  # the only place, when it has 1
-            since = monotonic()
+            answers = proxy.answers([row.url])
+            # A set for a fetch of other URLs keeps this answer among its others.
+            elsewhere = proxy.answers([])
             reader, writer = await open_connection(host, int(port))
             writer.write(f"{row.method} {row.asked} HTTP/1.1\r\n\r\n".encode())
             await writer.drain()
             head = await wait_for(reader.readuntil(b"\r\n\r\n"), 5)
             assert f"X-Onyxweb-Egress: {marker}".encode() in head, head
             writer.close()
-            assert proxy.answered(marker, row.url, since) is row.same
-            assert not proxy.answered(_OTHER[marker], row.url, since), "it is taken for the other"
-            assert not proxy.answered(marker, row.url, monotonic()), "an old answer still counts"
+            assert answers.answered(marker, row.url) is row.same
+            assert elsewhere.answered(marker, row.url) is row.same
+            assert not answers.answered(_OTHER[marker], row.url), "it is taken for the other"
+            answers.close()
+            elsewhere.close()
+            with proxy.answers([row.url]) as later:
+                assert not later.answered(marker, row.url), "an old answer still counts"
             assert await holding.echo() == b"ping"
         finally:
             await proxy.aclose()
@@ -1110,16 +1119,17 @@ async def test_spellings(name: str, marker: Marker) -> None:
 
 @limited_to(QUICK_S)
 async def test_answer_memory(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`answered` goes by a bounded count of targets, and the latest answered stay.
+    """A fetch's set keeps every answer for its own URL, and a bounded count of the others.
 
-    `test_spellings` asks about a single answer. This is the memory itself, cut to 3 targets so
-    that 4 fill it. Nothing is dropped for its age: a batch asks about its first URL only once
-    its last is done, however long that took.
+    `test_spellings` asks about a single answer. This is the memory itself, cut to 3 other
+    targets so that 4 fill it. The answer for the fetch's own URL stays however many come
+    after it. Nothing is dropped for its age: a batch asks about its first URL only once its
+    last is done, however long that took. A closed set takes no more answers.
     """
     monkeypatch.setattr("onyxweb_server.egress.ANSWER_MEMORY", 3)
     proxy = EgressProxy()
     await proxy.start()
-    since = monotonic()
+    answers = proxy.answers(["https://10.0.0.9/"])
     try:
 
         async def refuse(end: int) -> None:
@@ -1128,17 +1138,22 @@ async def test_answer_memory(monkeypatch: pytest.MonkeyPatch) -> None:
 
         def remembered() -> list[int]:
             return [
-                n for n in (1, 2, 3, 4) if proxy.answered("refused", f"https://10.0.0.{n}/", since)
+                n for n in (1, 2, 3, 4, 9) if answers.answered("refused", f"https://10.0.0.{n}/")
             ]
 
+        await refuse(9)  # the fetch's own target, answered first
         for octet in (1, 2, 3):
             await refuse(octet)
-        assert remembered() == [1, 2, 3]
+        assert remembered() == [1, 2, 3, 9]
         await refuse(1)  # answered again, so 10.0.0.2 is the one answered longest ago
         await refuse(4)
-        assert remembered() == [1, 3, 4], "the memory did not let go of its oldest answer"
-        assert proxy.refusals == 5
+        assert remembered() == [1, 3, 4, 9], "the memory did not let go of its oldest answer"
+        answers.close()
+        await refuse(2)
+        assert remembered() == [1, 3, 4, 9], "a closed set still takes answers"
+        assert proxy.refusals == 7
     finally:
+        answers.close()
         await proxy.aclose()
 
 
@@ -1743,6 +1758,78 @@ async def test_full_fetch(
             await core.aclose()
 
 
+# A page that has the proxy refuse another target `{count}` times: a private address, on a
+# port of its own each time. An IP literal needs no name lookup, so each refusal comes at once.
+_FLOOD = (
+    "<html><body>FLOOD_PAGE<script>"
+    "Promise.allSettled(Array.from({length: {count}}, (_, n) =>"
+    " fetch('http://10.0.0.1:' + (20000 + n) + '/', {mode: 'no-cors'})))"
+    ".then(() => document.body.append('FLOOD_DONE'));"
+    "</script></body></html>"
+)
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+@limited_to(BROWSER_S)
+async def test_flood(
+    httpserver: HTTPServer, monkeypatch: pytest.MonkeyPatch, scheme: Literal["http", "https"]
+) -> None:
+    """A page that floods the proxy with refusals cannot push out another fetch's verdict.
+
+    A batch is judged once its last URL is done. In a session its URLs run in order, on 1 tab.
+    Its first URL is turned away by a full proxy. Its second is a page that has the proxy refuse
+    4 times as many targets as it keeps for others (`ANSWER_MEMORY`, cut to 8 here). The first
+    URL must still fail as `EgressFull`.
+    """
+    memory = 8
+    monkeypatch.setattr("onyxweb_server.egress.ANSWER_MEMORY", memory)
+    httpserver.expect_request("/page").respond_with_data("THE_ORIGIN_S_OWN_PAGE")
+    httpserver.expect_request("/flood").respond_with_data(
+        _FLOOD.replace("{count}", str(4 * memory)), content_type="text/html"
+    )
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        closed = sock.getsockname()[1]
+    # By IP: `localhost` also resolves to ::1, which the test's allow rule refuses.
+    first = (
+        f"https://127.0.0.1:{closed}/"
+        if scheme == "https"
+        else f"http://127.0.0.1:{httpserver.port}/page"
+    )
+    flood = f"http://127.0.0.1:{httpserver.port}/flood"
+    async with Upstream.serving("echo") as elsewhere:
+        proxy = EgressProxy(is_allowed=_ALLOW["reachable"], places=2, place_wait_s=1.0)
+        core = ServerCore(
+            egress=proxy,
+            url_guard=lambda _url: None,
+            config=CoreConfig(egress=True, concurrency=1),
+        )
+        pressure = Pressure(proxy, elsewhere.port)
+        batching: Task[list[RenderResult | Exception]] | None = None
+        try:
+            await proxy.start()
+            await pressure.fill()
+            batching = create_task(
+                core.batch(
+                    [first, flood], FetchOptions(engine="shell", wait_ms=2000), session="flood"
+                )
+            )
+            await _until(lambda: proxy.turned_away >= 1, within=20)  # the first URL's connection
+            for tunnel in pressure.kept:  # the places come free for the flood page
+                tunnel.writer.close()
+            turned, flooded = await wait_for(batching, 60)
+            assert isinstance(flooded, RenderResult), repr(flooded)
+            assert "FLOOD_DONE" in flooded.html, "the page never flooded the proxy"
+            assert proxy.refusals >= 4 * memory, "the flood fell short, so this proves nothing"
+            assert isinstance(turned, EgressFull), repr(turned)
+            assert httpserver.log[0][0].path == "/flood", "the first URL reached its origin"
+        finally:
+            if batching is not None and not batching.done():  # a line above failed first
+                batching.cancel()
+                await gather(batching, return_exceptions=True)
+            await core.aclose()
+
+
 class Gate:
     """The proxy's outbound connections, with those to a chosen port kept waiting until told to go.
 
@@ -1855,9 +1942,9 @@ async def test_verdicts(httpserver: HTTPServer, name: str, op: Literal["fetch", 
         pressure = Pressure(proxy, elsewhere.port)
         outcome: object
         fetching: Task[object] | None = None
+        seen = proxy.answers([url])  # what the proxy answers while the fetch runs
         try:
             await proxy.start()
-            since = monotonic()
             fetching = create_task(
                 core.batch([url], options) if op == "batch" else core.fetch(url, options)
             )
@@ -1871,11 +1958,11 @@ async def test_verdicts(httpserver: HTTPServer, name: str, op: Literal["fetch", 
                 outcome = err
             outcome = outcome[0] if isinstance(outcome, list) else outcome  # a batch's only item
 
-            assert proxy.answered("full", onward, since) is bool(row.hop), (
+            assert seen.answered("full", onward) is bool(row.hop), (
                 "a redirect's target got a place, or a target nothing asked for was turned away"
             )
-            assert not proxy.answered("full", url, since), "the fetch's own host was turned away"
-            assert not proxy.answered("refused", url, since), "the fetch's own host was refused"
+            assert not seen.answered("full", url), "the fetch's own host was turned away"
+            assert not seen.answered("refused", url), "the fetch's own host was refused"
             kind, counted, says = _OUTCOMES[row.expect]
             assert isinstance(outcome, kind), repr(outcome)
             assert says in getattr(outcome, "html", str(outcome))
@@ -1883,6 +1970,7 @@ async def test_verdicts(httpserver: HTTPServer, name: str, op: Literal["fetch", 
             if row.expect == "page":
                 assert getattr(outcome, "status_code", None) == _MARKED_STATUS[row.marked]
         finally:
+            seen.close()
             gate.go.set()
             if fetching is not None and not fetching.done():  # a line above failed first
                 fetching.cancel()

@@ -51,9 +51,12 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
 - `EgressProxy(places=, evict_floor_s=, place_wait_s=)` set its 3 numbers, which are attributes
   of the same names. `held`, `waiting`, `evictions` and `turned_away` read its state. A
   `ServerCore` raises its proxy's `evict_floor_s` to its longest navigation budget.
-- `EgressProxy.answered(marker, url, since)`: whether the proxy refused (`refused`) or turned
-  away (`full`) a connection for that URL's host and port since then. A page cannot write that
-  record.
+- `EgressProxy.answers(urls)` opens a set of the answers the proxy gives while a fetch of
+  `urls` runs. `Answers.answered(marker, url)` asks it whether the proxy refused (`refused`) or
+  turned away (`full`) a connection for that URL's host and port. A set keeps every answer for
+  its own URLs, and the last 1024 for other targets. So no page can push out another fetch's
+  answer for its own URL. A page can push out an answer for a redirect's target, by having the
+  proxy refuse more than 1024 targets while that fetch runs.
 
 ## [0.1.3] - 2026-11-24
 

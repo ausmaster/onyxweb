@@ -82,6 +82,8 @@ A screenshot of a refused plain-HTTP page shows the proxy's refusal text, becaus
 
 The proxy marks its own answers with an `X-Onyxweb-Egress` header. An origin can send that header on a page of its own, so the server never goes by the header alone. It asks the proxy whether it gave that answer for that host. A page that only carries the marker comes back as the page it is.
 
+Each fetch has its own record of the proxy's answers, from its start to its result. The record keeps every answer for the fetch's own URLs. It keeps the last 1024 answers for other targets: a redirect's target, or another page's request. So no page can push out the answer for another fetch's own URL. A page that has the proxy refuse more than 1024 targets can push out a redirect's answer: the table below lists that fetch.
+
 The proxy has 64 places for each tab of `CONCURRENCY`, and never fewer than 256: 256 from 1 to 4 tabs, 640 at 10 tabs. A place serves 1 connection, and can hold 2 sockets. A connection that waits for a place holds 1 socket, and the server counts 32 such connections for each tab. So it needs 2 open files for each place, 32 for each tab and 256 more. That is 800 at 1 tab, 896 at 4 tabs and 1856 at 10 tabs.
 
 At start the server raises its soft open-file limit (`RLIMIT_NOFILE`) to that, when the limit is lower. Under a hard limit below that it does not start: it exits 1, and names the limit and `ONYXWEB_SERVER_CONCURRENCY`. Windows has no such limit, so nothing is checked there.
@@ -100,6 +102,7 @@ A full proxy stops these fetches without naming them `egress_full`. The counters
 | `timeout_ms` under 10 s | `navigation_timeout` | Its own time runs out while its connection still waits. |
 | An https redirect to a host or port that is turned away | `cdp`, a 502 | The browser reports a failed tunnel, and not which host it was for. |
 | An https host whose name the browser spells differently (a name with `ß`) | `cdp`, a 502 | The comparison follows older rules for international names. |
+| A redirect whose answer more than 1024 later answers pushed out | `cdp` over https; over http, the proxy's own 503 page, as the page | A fetch keeps the last 1024 answers for targets other than its own URLs. |
 
 Know these limits too:
 

@@ -46,7 +46,7 @@ from ipaddress import IPv4Address, IPv6Address, ip_address
 from logging import getLogger
 from operator import attrgetter
 from time import monotonic
-from typing import Final, Literal
+from typing import Final, Literal, Self
 from urllib.parse import urlsplit
 from weakref import WeakSet
 
@@ -56,6 +56,7 @@ Address = IPv4Address | IPv6Address
 Streams = tuple[StreamReader, StreamWriter]
 Marker = Literal["refused", "full"]  # the proxy's verdicts, as `REFUSED_HEADER` carries them
 Answer = tuple[Marker, str, int]  # a verdict, and the host and port it was given for
+Target = tuple[str, int]  # a host as `_spelled` writes it, and a port
 Waiter = Future[None]  # a connection waiting for a place: done once it is handed one
 
 REFUSED_HEADER: Final = "X-Onyxweb-Egress"
@@ -73,7 +74,9 @@ EVICT_FLOOR_S: Final = 30  # seconds
 # Longest a connection waits for a place when no tunnel may be closed. It is shorter than a
 # fetch's 30 s, so the fetch fails as the proxy being full, not as its page timing out.
 PLACE_WAIT_S: Final = 10  # seconds
-ANSWER_MEMORY: Final = 4096  # targets `answered` remembers: the last it refused or turned away
+# A fetch's set of answers keeps every answer for its own URLs' targets. Of the answers for any
+# other target, a redirect's or another page's request, it keeps the last this many.
+ANSWER_MEMORY: Final = 1024  # answers; 1024 take about 190 KiB
 
 REASONS: Final = {
     200: "Connection Established",
@@ -114,6 +117,94 @@ def resolve_host(host: str) -> list[Address]:
     # to Chrome, so anything that is not a plain literal goes through the resolver.
     found = socket.getaddrinfo(host, None)
     return [ip_address(str(info[4][0]).split("%")[0]) for info in found]
+
+
+def _spelled(host: str) -> str:
+    """Write `host` the one way the proxy compares hosts: lower case, no trailing dot, IDNA.
+
+    The standard codec follows IDNA 2003. The few names later rules map differently (``ß``, a
+    final sigma) stay apart, and a name the codec cannot carry stays as it is written.
+    """
+    host = host.lower().rstrip(".")
+    with suppress(UnicodeError):
+        host = host.encode("idna").decode("ascii")
+    return host
+
+
+def _target(url: str) -> Target | None:
+    """Return the host and port a connection for `url` goes to; None without a host or a port."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port or (80 if parts.scheme == "http" else 443)
+    except ValueError:
+        return None
+    return (_spelled(parts.hostname), port) if parts.hostname else None
+
+
+class Answers:
+    """The proxy's answers while one fetch runs: each refusal and turn-away, from its opening.
+
+    `EgressProxy.answers` opens one for the URLs of a fetch, and `close` ends it. An answer for
+    the target of one of those URLs is always kept, so each holds at most 2 of those for each
+    URL. Of the answers for any other target, the last `ANSWER_MEMORY` are kept. A page that
+    has the proxy refuse more pushes out the oldest of them, and never an answer for the
+    fetch's own URLs.
+    """
+
+    _own: frozenset[Target]  # the targets of the fetch's own URLs
+    _kept: set[Answer]  # every answer for one of them
+    _others: dict[Answer, None]  # the last answers for any other target, oldest first
+    _close: Callable[[Answers], None]
+
+    def __init__(self, urls: list[str], close: Callable[[Answers], None]) -> None:
+        """Hold the answers for a fetch of `urls`; `close` takes this set off its proxy."""
+        self._own = frozenset(target for url in urls if (target := _target(url)) is not None)
+        self._kept = set()
+        self._others = {}
+        self._close = close
+
+    def __enter__(self) -> Self:
+        """Return the set, open."""
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        """Close the set."""
+        self.close()
+
+    def add(self, answer: Answer) -> None:
+        """Keep `answer`: always for the fetch's own target, else among the last others."""
+        if answer[1:] in self._own:
+            self._kept.add(answer)
+            return
+        self._others.pop(answer, None)  # entered again at the end, so the oldest stays first
+        self._others[answer] = None
+        while len(self._others) > ANSWER_MEMORY:
+            del self._others[next(iter(self._others))]
+
+    def answered(self, marker: Marker, url: str) -> bool:
+        """Tell whether the proxy gave `marker` to a connection for `url`'s host and port.
+
+        Hosts compare as `_spelled` writes them.
+
+        Args:
+            marker: ``refused`` (an address it refuses to connect to) or ``full`` (no place).
+            url: The URL whose own host and port are meant.
+
+        Returns:
+            False also for a URL with no host, or with a port that is no number.
+
+        Security:
+            Trust this, never the marker a page carries. An origin can send the proxy's header
+            on a page of its own, and a browser reports every tunnel the proxy stopped alike.
+        """
+        if (target := _target(url)) is None:
+            return False
+        answer = (marker, *target)
+        return answer in self._kept or answer in self._others
+
+    def close(self) -> None:
+        """Stop taking the proxy's answers; twice is harmless."""
+        self._close(self)
 
 
 class _Bad(Exception):
@@ -163,7 +254,7 @@ class EgressProxy:
     _queue: deque[Waiter]  # connections waiting, oldest first
     _serving: set[_Connection]  # connections holding a place
     _closing: int  # tunnels closed to make room whose place is not yet given back
-    _answers: dict[Answer, float]  # when the proxy last gave each answer, oldest first
+    _open: set[Answers]  # the fetches' sets of answers open now; each answer goes in every one
     _tasks: set[Task[None]]
     # Every socket it was handed or opened, for as long as the event loop still holds it.
     _transports: WeakSet[WriteTransport]
@@ -210,7 +301,7 @@ class EgressProxy:
         self._queue = deque()
         self._serving = set()
         self._closing = 0
-        self._answers = {}
+        self._open = set()
         self._tasks = set()
         self._transports = WeakSet()
 
@@ -312,20 +403,10 @@ class EgressProxy:
         self._free += 1
 
     def __note(self, marker: Marker, host: str, port: int) -> None:
-        """Remember the answer `marker` given to a connection for `host`:`port`, for `answered`.
-
-        The last `ANSWER_MEMORY` targets are kept, whatever their age.
-        """
-        # Spelled as `answered` spells a URL's host. A name the codec cannot carry stays as it is.
-        host = host.lower().rstrip(".")
-        with suppress(UnicodeError):
-            host = host.encode("idna").decode("ascii")
-        key = (marker, host, port)
-        # Never dropped for its age: a batch asks about its first URL only when its last is done.
-        self._answers.pop(key, None)  # entered again at the end, so the oldest stays first
-        self._answers[key] = monotonic()
-        while len(self._answers) > ANSWER_MEMORY:
-            del self._answers[next(iter(self._answers))]
+        """Put the answer `marker`, given to a connection for `host`:`port`, in every open set."""
+        answer: Answer = (marker, _spelled(host), port)
+        for answers in self._open:
+            answers.add(answer)
 
     @property
     def url(self) -> str:
@@ -342,34 +423,15 @@ class EgressProxy:
         """Connections waiting for a place now."""
         return sum(not waiter.done() for waiter in self._queue)
 
-    def answered(self, marker: Marker, url: str, since: float) -> bool:
-        """Tell whether the proxy gave `marker` to a connection for `url`'s host and port.
+    def answers(self, urls: list[str]) -> Answers:
+        """Open a set of the answers the proxy gives from now on, for a fetch of `urls`.
 
-        Hosts compare as names do: without case, without a trailing dot, in IDNA form. The
-        standard codec follows IDNA 2003. The few names later rules map differently (``ß``, a
-        final sigma) compare as different, and a name the codec cannot carry compares as written.
-
-        Args:
-            marker: ``refused`` (an address it refuses to connect to) or ``full`` (no place).
-            url: The URL whose own host and port are meant.
-            since: A `time.monotonic` reading. Only an answer given at or after it counts.
-
-        Returns:
-            False also for a URL with no host, or with a port that is no number.
-
-        Security:
-            Trust this, never the marker a page carries. An origin can send the proxy's header
-            on a page of its own, and a browser reports every tunnel the proxy stopped alike.
+        Close it when the fetch is judged: each set takes every answer the proxy gives while
+        it is open. Nothing outside the set pushes out its answers for `urls`.
         """
-        try:
-            parts = urlsplit(url)
-            port = parts.port or (80 if parts.scheme == "http" else 443)
-        except ValueError:
-            return False
-        host = (parts.hostname or "").rstrip(".")  # spelled as `__note` spells a target's host
-        with suppress(UnicodeError):
-            host = host.encode("idna").decode("ascii")
-        return self._answers.get((marker, host, port), float("-inf")) >= since
+        opened = Answers(urls, self._open.discard)
+        self._open.add(opened)
+        return opened
 
     async def start(self) -> str:
         """Listen on a free port and return `url`; starting a started proxy changes nothing."""
@@ -635,4 +697,4 @@ class _Connection:
                 writer.transport.abort()
 
 
-__all__ = ["REFUSED_HEADER", "EgressProxy", "is_public", "resolve_host"]
+__all__ = ["REFUSED_HEADER", "Answers", "EgressProxy", "is_public", "resolve_host"]
