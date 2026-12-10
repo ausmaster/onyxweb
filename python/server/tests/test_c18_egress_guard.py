@@ -37,12 +37,12 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from functools import wraps
-from gc import collect
+from gc import collect, disable, enable, isenabled
 from ipaddress import ip_address
 from logging import DEBUG, INFO
-from threading import Thread
+from threading import Thread, get_ident
 from time import monotonic
-from tracemalloc import get_traced_memory, start as start_tracing, stop as stop_tracing
+from tracemalloc import get_traced_memory, start, stop
 from typing import Any, Final, Literal, ParamSpec, Self
 
 import pytest
@@ -62,6 +62,7 @@ from onyxweb_server.egress import (
     EgressProxy,
     Verdict,
     Verdicts,
+    _Record,  # the record's own seam: which thread lets go of a target
     is_public,
 )
 from pytest_httpserver import HTTPServer
@@ -236,6 +237,10 @@ SPELLINGS: Final[dict[str, Spelling]] = {
     "an_ipv4_literal_as_1_number": Spelling("1.1.1.1:443", "https://16843009/"),
     # A name of hex letters is a name: `cafe` is not 0.0.202.254.
     "a_name_of_hex_letters": Spelling("0.0.202.254:443", "https://cafe/", same=False),
+    # glibc's `inet_aton` stops at whitespace and would read this as 1.1.1.1; it is no address.
+    "an_ipv4_literal_with_text_after_it": Spelling(
+        "1.1.1.1:443", "https://1.1.1.1 x/", same=False
+    ),
     # The proxy writes the target a request names compressed too.
     "an_ipv6_literal_the_request_wrote_out": Spelling(
         "[2606:4700:4700:0:0:0:0:1111]:8443", "https://[2606:4700:4700::1111]:8443/"
@@ -360,7 +365,7 @@ SIZINGS: Final[dict[str, Sizing]] = {
     "a_proxy_of_the_caller_s_gets_its_room_too": Sizing(
         10, 400, 4096, places=8, raised_to=592, own=8
     ),
-    # --- a start that cannot make room says so, and names the limit and the setting -------------
+    # --- a start that cannot make room says so, and names the limit and each way out that works -
     "a_hard_limit_too_low_is_reported": Sizing(
         10,
         1024,
@@ -381,12 +386,27 @@ SIZINGS: Final[dict[str, Sizing]] = {
         says=("may open 799 (RLIMIT_NOFILE); raise that limit, since 1 tab alone needs 800.",),
         unsaid=("ONYXWEB_SERVER_CONCURRENCY",),
     ),
+    # A refused raise fails at a cap the system sets below the hard limit (on macOS,
+    # `kern.maxfilesperproc`). The hard limit is the most the process can reach. 1 tab's 800 fits
+    # under it here, so fewer tabs is a way out that can work.
     "a_raise_the_system_refuses_is_reported": Sizing(
         10,
         256,
         RLIM_INFINITY,
-        says=("1856 open files", "may open 256", "RLIMIT_NOFILE", "1 tab alone needs 800"),
-        unsaid=("ONYXWEB_SERVER_CONCURRENCY",),
+        says=(
+            "1856 open files",
+            "may open 256 (RLIMIT_NOFILE); raise that limit, or lower ONYXWEB_SERVER_CONCURRENCY",
+            "each tab over 4 takes 160 open files",
+        ),
+        unsaid=("1 tab alone",),
+        refused=True,
+    ),
+    "a_raise_refused_under_a_hard_limit_offers_fewer_tabs": Sizing(
+        10,
+        256,
+        4096,
+        says=("may open 256 (RLIMIT_NOFILE)", "or lower ONYXWEB_SERVER_CONCURRENCY: each tab"),
+        unsaid=("1 tab alone",),
         refused=True,
     ),
     # A proxy the caller passes keeps its places whatever the tabs, so no tab takes 160 there.
@@ -1192,6 +1212,10 @@ async def test_verdict_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     targets so that 4 fill it. The verdict for the fetch's own URL stays however many come
     after it. Nothing is dropped for its age: a batch asks about its first URL only once its
     last is done, however long that took. A closed set answers no: what it held is the proxy's.
+
+    The record lets go of a target once no set holds it, and not before. 2 fetches of 1 site
+    at once are ordinary: the 1st to end must not drop the other's hold, whether it closes or
+    is dropped. A set dropped unclosed must let go too, or its target is kept for good.
     """
     monkeypatch.setattr("onyxweb_server.egress.VERDICT_MEMORY", 3)
     proxy = EgressProxy()
@@ -1209,17 +1233,30 @@ async def test_verdict_memory(monkeypatch: pytest.MonkeyPatch) -> None:
             ]
 
         await refuse(9)  # the fetch's own target, refused first
+        # 2 more fetches of the same host end: 1 closes its set, 1 drops it unclosed
+        with proxy.verdicts(["https://10.0.0.9/"]):
+            pass
+        dropped = proxy.verdicts(["https://10.0.0.9/"])
+        del dropped
+        collect()
         for octet in (1, 2, 3):
             await refuse(octet)
-        assert remembered() == [1, 2, 3, 9]
+        assert remembered() == [1, 2, 3, 9], "another set's end let go of this set's target"
         await refuse(1)  # refused again, so 10.0.0.2 is the one refused longest ago
         await refuse(4)
         assert remembered() == [1, 3, 4, 9], "the memory did not let go of its oldest verdict"
+        # A set dropped unclosed lets go of its target: no longer kept than any other
+        forgotten = proxy.verdicts(["https://10.0.0.5/"])
+        del forgotten
+        collect()
+        await refuse(5)
+        assert verdicts.gave("refused", "https://10.0.0.5/"), "a verdict among the last 3 is lost"
+        for octet in (1, 2, 3):
+            await refuse(octet)
+        assert not verdicts.gave("refused", "https://10.0.0.5/"), "a dropped set still holds 5"
         verdicts.close()
         assert remembered() == [], "a closed set still answers"
-        await refuse(2)
-        assert remembered() == [], "a closed set takes verdicts"
-        assert proxy.refusals == 7
+        assert proxy.refusals == 10
     finally:
         verdicts.close()
         await proxy.aclose()
@@ -1229,10 +1266,11 @@ async def test_verdict_memory(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_verdict_cost(monkeypatch: pytest.MonkeyPatch) -> None:
     """The proxy keeps a verdict once for all open sets, not once in each.
 
+    No other test fits: they check what a set answers, and none measures what it holds.
     100 fetches in flight hold 100 sets: a batch, or fetches waiting in a tab queue while a page
     floods the proxy. The proxy refuses 256 targets with no set open, then 256 more with 100
     open, with `VERDICT_MEMORY` cut to 64. Kept once, the 2 floods hold the same. Kept in each
-    set, the 2nd holds 6400 verdicts more, about 600 KiB, and each refusal writes 100 times.
+    set, the 2nd holds 6400 verdicts more, about 420 KiB, and each refusal writes 100 times.
     """
     monkeypatch.setattr("onyxweb_server.egress.VERDICT_MEMORY", 64)
     proxy = EgressProxy()
@@ -1242,7 +1280,7 @@ async def test_verdict_cost(monkeypatch: pytest.MonkeyPatch) -> None:
     async def flood(first: int) -> int:
         """Have the proxy refuse 256 targets; return the bytes that are still held after."""
         collect()
-        start_tracing()
+        start()  # tracing memory
         try:
             before = get_traced_memory()[0]
             for port in range(first, first + 256):
@@ -1252,7 +1290,7 @@ async def test_verdict_cost(monkeypatch: pytest.MonkeyPatch) -> None:
             collect()
             return get_traced_memory()[0] - before
         finally:
-            stop_tracing()
+            stop()  # tracing memory
 
     try:
         alone = await flood(20000)
@@ -1267,11 +1305,16 @@ async def test_verdict_cost(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @limited_to(QUICK_S)
-async def test_dropped_set() -> None:
+async def test_dropped_set(monkeypatch: pytest.MonkeyPatch) -> None:
     """A set its holder drops without closing it leaves the proxy, so it cannot leak.
 
-    `watching` counts the sets open now. An embedder that forgets `close` drops its last
-    reference to the set, and the proxy holds none of its own.
+    No other test fits: every other test closes each set it opens. `watching` counts the sets
+    open now. An embedder that forgets `close` drops its last reference to the set, and the
+    proxy holds none of its own.
+
+    A set dropped inside a reference cycle dies wherever the collector runs: here a worker
+    thread. The record must let go of its targets on the thread that serves the proxy. Else a
+    let-go can interleave with a fetch opening its own set.
     """
     proxy = EgressProxy()
     kept = proxy.verdicts(["https://example.test/"])
@@ -1283,6 +1326,32 @@ async def test_dropped_set() -> None:
     kept.close()
     kept.close()  # twice is harmless
     assert proxy.watching == 0
+
+    # Record the thread each let-go runs on.
+    threads: list[int] = []
+    unwatch = _Record.unwatch
+
+    def recorded(record: _Record, targets: frozenset[tuple[str, int]]) -> None:
+        threads.append(get_ident())
+        unwatch(record, targets)
+
+    monkeypatch.setattr(_Record, "unwatch", recorded)
+    automatic = isenabled()
+    disable()  # only the worker collects
+    try:
+        cycle: list[object] = [proxy.verdicts(["https://example.test/"])]
+        cycle.append(cycle)
+        del cycle
+        worker = Thread(target=collect)
+        worker.start()
+        worker.join()
+        assert proxy.watching == 0, "the cycle was not collected"
+        proxy.verdicts(["https://other.test/"]).close()  # the proxy's own thread uses the record
+    finally:
+        if automatic:
+            enable()
+    assert threads, "the collected set never let go of its target"
+    assert set(threads) == {get_ident()}, "a set collected on a worker let go of its target there"
 
 
 @limited_to(QUICK_S)
@@ -2156,8 +2225,9 @@ async def test_naming(httpserver: HTTPServer, name: str, op: Literal["fetch", "b
 async def test_cancelled_fetch(httpserver: HTTPServer, op: Literal["fetch", "batch"]) -> None:
     """A fetch cancelled while its connection waits at the proxy closes its set of verdicts.
 
-    A caller that goes away cancels its fetch. The set the fetch opened would otherwise stay
-    open for good, take every verdict the proxy gives, and hold up to `VERDICT_MEMORY` of them.
+    No other test fits: every other test awaits its fetch to the end. A caller that goes away
+    cancels its fetch. The set the fetch opened would otherwise stay open for good, take every
+    verdict the proxy gives, and hold up to `VERDICT_MEMORY` of them.
     """
     httpserver.expect_request("/page").respond_with_data("<html><body>PAGE</body></html>")
     # By IP: `localhost` also resolves to ::1, which the test's allow rule refuses.

@@ -6,16 +6,16 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
 
 ### Changed
 - The egress proxy has 64 places for each tab of `ONYXWEB_SERVER_CONCURRENCY`, and never fewer
-  than 256 places. That is 256 from 1 to 4 tabs, as 0.1.3 had at any count, and 640 at 10 tabs.
-  A full-engine tab held up to 64 connections at once (measured on Chrome 148), so a server with
-  more than 4 tabs filled them.
+  than 256 places. That is 256 places from 1 to 4 tabs, as 0.1.3 had at any count, and 640
+  places at 10 tabs. A full-engine tab held up to 64 connections at once (measured on Chrome
+  148), so a server with more than 4 tabs filled them.
 - **Breaking:** At start the server raises its soft open-file limit (`RLIMIT_NOFILE`) to what
   its places need, when the limit is lower. It needs 2 open files for each place, 32 for each
   tab and 256 more. That is 800 at 1 tab, 896 at 4 tabs and 1856 at 10 tabs. Under a hard limit
-  below that the server does not start: `onyxweb-server` exits 1 and names the limit. It names
-  `ONYXWEB_SERVER_CONCURRENCY` as a way out only when 1 tab would fit (800). A `ServerCore`
-  raises `OpenFileLimit` (an `OSError`) there, and on Windows, which has no such limit, nothing
-  is checked.
+  below that, or when the system refuses the raise, `onyxweb-server` exits 1 and names the limit.
+  It names `ONYXWEB_SERVER_CONCURRENCY` as a way out only when 1 tab (800) fits under the hard
+  limit. A `ServerCore` raises `OpenFileLimit` (an `OSError`) there, and on Windows, which has
+  no such limit, nothing is checked.
 - **Breaking:** A redirect over https to a private address fails as `cdp` (a 502), where 0.1.3
   named it `refused_url` (a 400). The browser reports a failed tunnel there, and not which host
   it was for. The address is not reached either way. A private start URL, and a plain-http

@@ -45,6 +45,7 @@ from http import HTTPStatus
 from ipaddress import IPv4Address, IPv6Address, ip_address
 from logging import getLogger
 from operator import attrgetter
+from queue import Empty, SimpleQueue
 from time import monotonic
 from typing import Final, Literal, Self, get_args
 from urllib.parse import urlsplit
@@ -168,6 +169,9 @@ class _Record:
     _watched: Counter[Target]  # targets open sets hold as their own, with how many sets do
     _own: dict[Given, int]  # the last number of each verdict for a watched target
     _recent: dict[Given, int]  # the last number of each of the last verdicts, oldest first
+    # Targets of sets that were collected, to let go of on the proxy's own thread. The collector
+    # runs a set's finalizer in whichever thread it runs in, so the finalizer only queues.
+    _released: SimpleQueue[frozenset[Target]]
 
     def __init__(self) -> None:
         """Start with nothing given and nothing watched."""
@@ -175,19 +179,25 @@ class _Record:
         self._watched = Counter()
         self._own = {}
         self._recent = {}
+        self._released = SimpleQueue()
 
     def note(self, given: Given) -> None:
         """Give `given` the next number, and keep it."""
+        self.__let_go()
+        # Number it, and keep it for as long as a set holds its target
         self.given += 1
         if given[1:] in self._watched:
             self._own[given] = self.given
-        self._recent.pop(given, None)  # entered again at the end, so the oldest stays first
+        # Keep it among the last, entered again at the end so the oldest stays first
+        self._recent.pop(given, None)
         self._recent[given] = self.given
+        # Drop the oldest past the bound
         while len(self._recent) > VERDICT_MEMORY:
             del self._recent[next(iter(self._recent))]
 
     def watch(self, targets: frozenset[Target]) -> None:
         """Keep every verdict for `targets` from now on, until `unwatch`."""
+        self.__let_go()
         self._watched.update(targets)
 
     def unwatch(self, targets: frozenset[Target]) -> None:
@@ -195,13 +205,24 @@ class _Record:
         self._watched.subtract(targets)
         for target in targets:
             if self._watched[target] <= 0:
-                del self._watched[target]
+                self._watched.pop(target, None)
                 for verdict in get_args(Verdict):
                     self._own.pop((verdict, *target), None)
 
+    def release(self, targets: frozenset[Target]) -> None:
+        """Queue the targets of a collected set; any thread may call this, the collector too."""
+        self._released.put(targets)
+
     def number(self, given: Given) -> int:
         """Return the last number `given` had, or 0 when it is not kept."""
+        self.__let_go()
         return self._own.get(given) or self._recent.get(given, 0)
+
+    def __let_go(self) -> None:
+        """Let go of the targets of each set collected since the last call, on this thread."""
+        with suppress(Empty):
+            while True:
+                self.unwatch(self._released.get_nowait())
 
 
 class Verdicts:
@@ -211,7 +232,8 @@ class Verdicts:
     the target of one of those URLs is kept until then. Of the verdicts for any other target,
     the last `VERDICT_MEMORY` the proxy gave are kept. A page that has the proxy refuse more
     pushes out the oldest of them, and never a verdict for the fetch's own URLs. The proxy
-    keeps each verdict once for all its sets (`_Record`), so a set costs it no write.
+    keeps each verdict once for all its sets (`_Record`), so a set costs it no work per
+    verdict.
     """
 
     _own: frozenset[Target]  # the targets of the fetch's own URLs
@@ -228,7 +250,7 @@ class Verdicts:
         self._close = close
         record.watch(self._own)
         # A set its holder drops unclosed lets go of its targets as it is collected.
-        self._unwatch = finalize(self, record.unwatch, self._own)
+        self._unwatch = finalize(self, record.release, self._own)
 
     def __enter__(self) -> Self:
         """Return the set, open."""

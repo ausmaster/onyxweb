@@ -87,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         try:
             server = build_server()
-        except OpenFileLimit as ofl:  # the message names the limit, and the setting to lower
+        except OpenFileLimit as ofl:  # the message names the limit, and each way out that works
             sys.stderr.write(f"onyxweb-server: {ofl}\n")
             return 1
         # Nothing but the protocol may reach stdout until the client leaves.

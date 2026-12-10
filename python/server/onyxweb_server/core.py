@@ -112,15 +112,23 @@ class OpenFileLimit(OSError):
     """The process may open fewer files than the places of its egress proxy need."""
 
     def __init__(
-        self, places: int, needed: int, allowed: int, *, least: int, per_tab: bool
+        self, places: int, needed: int, allowed: int, *, alone: int | None, per_tab: bool
     ) -> None:
         """Say what `places` need, what the process may open, and each way out that works.
 
-        `least` is what 1 tab needs: fewer tabs are a way out only while it fits. `per_tab` says
-        the places follow the tabs, as they do for a proxy the core builds itself.
+        Args:
+            places: The egress proxy's places.
+            needed: The open files they need.
+            allowed: The limit the process has now: the hard limit, or the soft limit whose
+                raise the system refused.
+            alone: The open files 1 tab needs, when that is more than the hard limit; else None.
+                Fewer tabs are a way out only when 1 tab fits under the hard limit, the most the
+                process may raise its own limit to.
+            per_tab: Whether the places follow the tabs, as for a proxy the core builds itself.
         """
-        if allowed < least:
-            out = f"raise that limit, since 1 tab alone needs {least}."
+        out: str
+        if alone is not None:
+            out = f"raise that limit, since 1 tab alone needs {alone}."
         elif per_tab:
             out = (
                 "raise that limit, or lower ONYXWEB_SERVER_CONCURRENCY: each tab over "
@@ -905,17 +913,20 @@ class ServerCore:
             # Raise a soft limit below the need. "No limit" is -1 before Python 3.15 and the
             # largest number from then on, so it is asked for by name before either is compared.
             if soft != RLIM_INFINITY and soft < needed:
-                # Name what 1 tab needs: fewer tabs are a way out only while it fits
+                # Name what 1 tab needs when the hard limit, the most the process may reach,
+                # is below it. A refused raise fails at a cap of the system's own under the
+                # hard limit (on macOS, `kern.maxfilesperproc`), and no call reads that cap.
                 one_tab = max(MAX_CONNECTIONS, PLACES_PER_TAB) if per_tab else places
                 least = one_tab * SOCKETS_PER_PLACE + WAITING_PER_TAB + SPARE_FILES
+                alone = least if hard != RLIM_INFINITY and hard < least else None
                 # Refuse to start under a hard limit below the need
                 if hard != RLIM_INFINITY and hard < needed:
-                    raise OpenFileLimit(places, needed, hard, least=least, per_tab=per_tab)
-                # Ask for the raise, which the system may still refuse
+                    raise OpenFileLimit(places, needed, hard, alone=alone, per_tab=per_tab)
+                # Ask for the raise, which that cap may still refuse
                 try:
                     setrlimit(RLIMIT_NOFILE, (needed, hard))
                 except (OSError, ValueError) as err:
-                    raise OpenFileLimit(places, needed, soft, least=least, per_tab=per_tab) from err
+                    raise OpenFileLimit(places, needed, soft, alone=alone, per_tab=per_tab) from err
                 log.info(
                     f"raised the open-file limit from {soft} to {needed} for {places} egress places"
                 )
