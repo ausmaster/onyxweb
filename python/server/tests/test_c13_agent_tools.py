@@ -21,7 +21,8 @@ loopback or link-local address; both are pinned here as absences.
 from __future__ import annotations
 
 import sys
-from asyncio import run as async_run, timeout
+from asyncio import run as async_run
+from asyncio import timeout
 from base64 import b64decode
 from collections.abc import Iterator
 from dataclasses import dataclass, field

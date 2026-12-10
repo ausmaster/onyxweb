@@ -139,7 +139,7 @@ class Start:
 
 # A row is a start of 10 tabs, whose 640 places need 1856 open files.
 TOO_LOW: Final = ("may open 1855", "RLIMIT_NOFILE", "ONYXWEB_SERVER_CONCURRENCY")
-# The system's own refusal is kept, beside what the server makes of it.
+# A refused raise also prints the error the raise returned, and only a refused raise does.
 REFUSED: Final = ("refused to raise", "from 1024 to 1856", "the system said: the cap said no")
 LIMITED: Final[dict[str, Start]] = {
     "mcp_under_a_hard_limit_too_low": Start("mcp", 1855, 1, TOO_LOW),
@@ -189,4 +189,5 @@ def test_open_file_limit(
     )
     for fragment in row.says:
         assert fragment in captured.err, captured.err
+    assert ("the system said" in captured.err) is row.refused, captured.err
     assert "Traceback" not in captured.err

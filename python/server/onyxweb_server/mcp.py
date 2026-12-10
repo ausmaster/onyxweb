@@ -772,6 +772,10 @@ def build_server(
 
     Returns:
         The server, not yet running.
+
+    Raises:
+        OpenFileLimit: If the process may open fewer files than the egress proxy's places
+            need, as `ServerCore` raises it.
     """
     core = ServerCore(make_client, url_guard=url_guard, max_pages=max_pages)
 

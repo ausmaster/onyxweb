@@ -81,9 +81,6 @@ convention = "google"
 # Tests get assert-style summaries; not full Google blocks.
 "tests/*" = ["D"]
 
-[tool.ruff.lint.isort]
-combine-as-imports = true
-
 [tool.mypy]
 python_version = "3.11"
 strict = true

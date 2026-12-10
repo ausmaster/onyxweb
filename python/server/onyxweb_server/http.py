@@ -243,6 +243,10 @@ def build_app(core: ServerCore | None = None, token: str | None = None) -> FastA
         core: The core every route serves through.
         token: The bearer token every route but ``/health`` requires. Default: the value of
             ``ONYXWEB_SERVER_TOKEN``; none set, or an empty one, leaves the routes open.
+
+    Raises:
+        OpenFileLimit: If no `core` is given and the process may open fewer files than the
+            egress proxy's places need, as `ServerCore` raises it.
     """
     core = core or ServerCore()
     token = environ.get(TOKEN_VAR) if token is None else token

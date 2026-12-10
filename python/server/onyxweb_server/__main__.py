@@ -88,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             server = build_server()
         except OpenFileLimit as ofl:  # the message names the limit, and each way out that works
-            # Keep a refusal's own words: they name the cap that said no
+            # Print the error a refused raise returned, as the system call gave it
             why = ofl.__cause__
             said = "" if why is None else f"onyxweb-server: the system said: {why}\n"
             sys.stderr.write(f"onyxweb-server: {ofl}\n{said}")
@@ -115,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             app = build_app()
         except OpenFileLimit as ofl:  # the message names the limit, and each way out that works
-            # Keep a refusal's own words: they name the cap that said no
+            # Print the error a refused raise returned, as the system call gave it
             why = ofl.__cause__
             said = "" if why is None else f"onyxweb-server: the system said: {why}\n"
             sys.stderr.write(f"onyxweb-server: {ofl}\n{said}")

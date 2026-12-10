@@ -61,6 +61,7 @@ from onyxweb_server.egress import (
     EVICT_FLOOR_S,
     Address,
     EgressProxy,
+    Target,
     Verdict,
     Verdicts,
     _Record,  # the record's own seam: which thread lets go of a target
@@ -384,7 +385,12 @@ SIZINGS: Final[dict[str, Sizing]] = {
         10,
         799,
         799,
-        says=("may open 799 (RLIMIT_NOFILE); raise that limit, since 1 tab alone needs 800.",),
+        says=(
+            (
+                "may open 799 (RLIMIT_NOFILE); raise that limit, since 1 tab alone needs 800 open "
+                "files."
+            ),
+        ),
         unsaid=("ONYXWEB_SERVER_CONCURRENCY",),
     ),
     # A refused raise fails at a cap the system sets below the hard limit (on macOS,
@@ -414,16 +420,14 @@ SIZINGS: Final[dict[str, Sizing]] = {
         unsaid=("1 tab alone",),
         refused=True,
     ),
-    # 1 tab is the floor, so fewer tabs is no way out of a refused raise.
+    # 1 tab is the floor, so fewer tabs is no way out of a refused raise. The need is already
+    # what 1 tab needs, so the text does not say it twice.
     "a_raise_refused_at_1_tab_offers_no_fewer_tabs": Sizing(
         1,
         256,
         RLIM_INFINITY,
-        says=(
-            "from 256 to 800",
-            "raise the system's cap on open files per process, since 1 tab alone needs 800.",
-        ),
-        unsaid=("ONYXWEB_SERVER_CONCURRENCY",),
+        says=("from 256 to 800; raise the system's cap on open files per process.",),
+        unsaid=("ONYXWEB_SERVER_CONCURRENCY", "1 tab alone"),
         refused=True,
     ),
     # A proxy the caller passes keeps its places whatever the tabs, so no tab takes 160 there.
@@ -439,8 +443,8 @@ SIZINGS: Final[dict[str, Sizing]] = {
         1,
         400,
         500,
-        says=("256 places need 800", "raise that limit, since 1 tab alone needs 800."),
-        unsaid=("ONYXWEB_SERVER_CONCURRENCY",),
+        says=("256 places need 800 open files", "may open 500 (RLIMIT_NOFILE); raise that limit."),
+        unsaid=("ONYXWEB_SERVER_CONCURRENCY", "1 tab alone"),
         own=256,
     ),
     # --- and a core with no proxy needs no room -------------------------------------------------
@@ -1345,10 +1349,10 @@ async def test_dropped_set(monkeypatch: pytest.MonkeyPatch) -> None:
     assert proxy.watching == 0
 
     # Record each let-go: its thread, and the targets it let go of
-    let_go: list[tuple[int, frozenset[tuple[str, int]]]] = []
+    let_go: list[tuple[int, frozenset[Target]]] = []
     unwatch = _Record.unwatch
 
-    def recorded(record: _Record, targets: frozenset[tuple[str, int]]) -> None:
+    def recorded(record: _Record, targets: frozenset[Target]) -> None:
         let_go.append((get_ident(), targets))
         unwatch(record, targets)
 

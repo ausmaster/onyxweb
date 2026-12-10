@@ -126,13 +126,16 @@ class OpenFileLimit(OSError):
             allowed: The limit the process has now: the hard limit, or the soft limit whose
                 raise the system refused.
             alone: The open files 1 tab needs, when fewer tabs cannot help; else None. They
-                cannot help at 1 tab, the floor. Nor can they when 1 tab needs more than the
-                hard limit, the most the process may raise its own limit to.
+                cannot help at 1 tab, the floor, where `alone` is `needed`. Nor can they when
+                1 tab needs more than the hard limit, the most the process may raise its own
+                limit to.
             per_tab: Whether the places follow the tabs, as for a proxy the core builds itself.
         """
         out: str
-        if alone is not None:
-            out = f"raise {self._limit}, since 1 tab alone needs {alone}."
+        if alone == needed:  # 1 tab: the need is already what 1 tab needs
+            out = f"raise {self._limit}."
+        elif alone is not None:
+            out = f"raise {self._limit}, since 1 tab alone needs {alone} open files."
         elif per_tab:
             out = (
                 f"raise {self._limit}, or lower ONYXWEB_SERVER_CONCURRENCY: each tab over "
@@ -152,7 +155,8 @@ class RaiseRefused(OpenFileLimit):
     """The system refused to raise the process's open-file limit to what the places need.
 
     The refusal comes from a cap of the system's own, below the hard limit, that no call reads:
-    on macOS, ``kern.maxfilesperproc``. The error it raised is the ``__cause__``.
+    on macOS, ``kern.maxfilesperproc``. The error the raise returned is the ``__cause__``. Its
+    text is the system call's error, so it need not name that cap.
     """
 
     # The fault: the core asked for the raise, and the system said no
@@ -939,8 +943,11 @@ class ServerCore:
                 # under the hard limit (on macOS, `kern.maxfilesperproc`), and no call reads it.
                 one_tab = max(MAX_CONNECTIONS, PLACES_PER_TAB) if per_tab else places
                 least = one_tab * SOCKETS_PER_PLACE + WAITING_PER_TAB + SPARE_FILES
-                floor = config.concurrency == 1 or (hard != RLIM_INFINITY and hard < least)
-                alone = least if floor else None
+                alone = (
+                    least
+                    if config.concurrency == 1 or (hard != RLIM_INFINITY and hard < least)
+                    else None
+                )
                 # Refuse to start under a hard limit below the need
                 if hard != RLIM_INFINITY and hard < needed:
                     raise OpenFileLimit(places, needed, hard, alone=alone, per_tab=per_tab)

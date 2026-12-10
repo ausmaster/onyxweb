@@ -190,7 +190,7 @@ class _Record:
     def note(self, given: Given) -> None:
         """Give `given` the next number, and keep it.
 
-        The targets of sets closed or collected since the last use are let go of first.
+        It first lets go of the targets of sets closed or collected since the last use.
         """
         # Let go of what closed or collected sets held
         self.__let_go()
@@ -208,7 +208,7 @@ class _Record:
     def watch(self, targets: frozenset[Target]) -> None:
         """Keep every verdict for `targets` from now on, until `unwatch`.
 
-        The targets of sets closed or collected since the last use are let go of first.
+        It first lets go of the targets of sets closed or collected since the last use.
         """
         self.__let_go()
         self._watched.update(targets)
@@ -229,7 +229,7 @@ class _Record:
     def number(self, given: Given) -> int:
         """Return the last number `given` had, or 0 when it is not kept.
 
-        The targets of sets closed or collected since the last use are let go of first.
+        It first lets go of the targets of sets closed or collected since the last use.
         """
         self.__let_go()
         return self._own.get(given) or self._recent.get(given, 0)

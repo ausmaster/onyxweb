@@ -6,19 +6,19 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
 
 ### Changed
 - The egress proxy has 64 places for each tab of `ONYXWEB_SERVER_CONCURRENCY`, and never fewer
-  than 256 places. That is 256 places from 1 to 4 tabs, as 0.1.3 had at any count, and 640
+  than 256 places. That is 256 places from 1 tab to 4 tabs, as 0.1.3 had at any count, and 640
   places at 10 tabs. A full-engine tab held up to 64 connections at once (measured on Chrome
   148), so a server with more than 4 tabs filled them.
 - **Breaking:** At start the server raises its soft open-file limit (`RLIMIT_NOFILE`) to what
-  its places need, when the limit is lower. It needs 2 open files for each place, 32 for each
-  tab and 256 more. That is 800 at 1 tab, 896 at 4 tabs and 1856 at 10 tabs. Under a hard limit
-  below that, `onyxweb-server` exits 1 and names the limit.
+  its places need, when the limit is lower. It needs 2 open files for each place, 32 open
+  files for each tab and 256 open files more. That is 800 open files at 1 tab, 896 open files
+  at 4 tabs and 1856 open files at 10 tabs. Under a hard limit below that, `onyxweb-server`
+  exits 1 and names the limit. When the system refuses the raise, it exits 1, names the
+  system's cap as the limit to raise, and prints the error the raise returned.
 
-  When the system refuses the raise, it exits 1, names the system's cap as the limit to raise,
-  and repeats the system's own words. It names `ONYXWEB_SERVER_CONCURRENCY` as a way out only
-  from 2 tabs up, and only when 1 tab (800 open files) fits under the hard limit. A
-  `ServerCore` raises `OpenFileLimit` (an `OSError`) there, or its subclass `RaiseRefused` for
-  a refused raise. On Windows, which has no such limit, nothing is checked.
+  Either way, it names `ONYXWEB_SERVER_CONCURRENCY` as a way out only from 2 tabs up. It does so
+  only when 1 tab (800 open files) fits under the hard limit. A `ServerCore` raises `OpenFileLimit`
+  (an `OSError`) in both cases. On Windows, which has no such limit, nothing is checked.
 - **Breaking:** A redirect over https to a private address fails as `cdp` (a 502), where 0.1.3
   named it `refused_url` (a 400). The browser reports a failed tunnel there, and not which host
   it was for. The address is not reached either way. A private start URL, and a plain-http
@@ -53,6 +53,8 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
   sentence.
 
 ### Added
+- `RaiseRefused`, a subclass of `OpenFileLimit`: what a `ServerCore` raises when the system
+  refuses to raise its open-file limit. Its `__cause__` is the error the raise returned.
 - `egress_full`: what a fetch fails as when a full proxy turned its own connection away. It is a
   503 over HTTP, the failure in the URL's place in a batch, and a tool error over MCP. The
   README lists the fetches a full proxy stops without that name.
