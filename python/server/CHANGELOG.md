@@ -6,16 +6,16 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
 
 ### Changed
 - The egress proxy has 64 places for each tab of `ONYXWEB_SERVER_CONCURRENCY`, and never fewer
-  than 256. That is 256 from 1 to 4 tabs, and 640 at 10 tabs. It had 256 whatever the tabs. So
-  a server of 5 tabs or more gets more places, and one of 1 to 4 tabs keeps its 256. A
-  full-engine tab held up to 64 connections at once (measured on Chrome 148), so a server with
+  than 256 places. That is 256 from 1 to 4 tabs, as 0.1.3 had at any count, and 640 at 10 tabs.
+  A full-engine tab held up to 64 connections at once (measured on Chrome 148), so a server with
   more than 4 tabs filled them.
 - **Breaking:** At start the server raises its soft open-file limit (`RLIMIT_NOFILE`) to what
   its places need, when the limit is lower. It needs 2 open files for each place, 32 for each
   tab and 256 more. That is 800 at 1 tab, 896 at 4 tabs and 1856 at 10 tabs. Under a hard limit
-  below that the server does not start: `onyxweb-server` exits 1 and names the limit and the
-  setting to lower. A `ServerCore` raises `OpenFileLimit` (an `OSError`) there. Windows has no
-  such limit, so nothing is checked there.
+  below that the server does not start: `onyxweb-server` exits 1 and names the limit. It names
+  `ONYXWEB_SERVER_CONCURRENCY` as a way out only when 1 tab would fit (800). A `ServerCore`
+  raises `OpenFileLimit` (an `OSError`) there, and on Windows, which has no such limit, nothing
+  is checked.
 - **Breaking:** A redirect over https to a private address fails as `cdp` (a 502), where 0.1.3
   named it `refused_url` (a 400). The browser reports a failed tunnel there, and not which host
   it was for. The address is not reached either way. A private start URL, and a plain-http
@@ -42,9 +42,10 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
   sockets, also behind a peer that is not reading. From Python 3.12 such a peer kept `aclose()`
   from returning. A connection accepted as `aclose()` is called is closed unserved. A connection
   asyncio accepted and never hands over stays open until it is garbage collected.
-- An https URL that writes an IPv6 address in full (`[2606:4700:4700:0:0:0:0:1111]`) is named
-  for the proxy's verdict, as the same URL written compressed is. The browser sends the address
-  compressed, and the proxy compares both sides in that form.
+- An https URL that writes an IP address another way is named for the proxy's verdict too. The
+  proxy writes the address as the browser sends it, on both sides. That covers an IPv6 address
+  in full (`[2606:4700:4700:0:0:0:0:1111]`), and an IPv4 address in short, octal, hex or
+  1-number form (`1.1`, `1.1.1.01`, `0x1.0x1.0x1.0x1`, `16843009`).
 - The proxy's 503 text and the `egress_full` message each say the cause and the way out in 1
   sentence.
 

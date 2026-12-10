@@ -228,8 +228,18 @@ SPELLINGS: Final[dict[str, Spelling]] = {
     "a_url_whose_port_is_no_number": Spelling(
         "example.test:443", "https://example.test:https/", same=False
     ),
-    # A gap the README lists: Chrome reads `1.1` as 1.0.0.1, and the proxy compares as written.
-    "an_ipv4_literal_in_short_form": Spelling("1.0.0.1:443", "https://1.1/", same=False),
+    # A browser reads an IPv4 address as a URL parser does, and sends it in full. Short, octal,
+    # hex and 1-number forms are all 1.1.1.1 or 1.0.0.1.
+    "an_ipv4_literal_in_short_form": Spelling("1.0.0.1:443", "https://1.1/"),
+    "an_ipv4_literal_in_octal": Spelling("1.1.1.1:443", "https://1.1.1.01/"),
+    "an_ipv4_literal_in_hex": Spelling("1.1.1.1:443", "https://0x1.0x1.0x1.0x1/"),
+    "an_ipv4_literal_as_1_number": Spelling("1.1.1.1:443", "https://16843009/"),
+    # A name of hex letters is a name: `cafe` is not 0.0.202.254.
+    "a_name_of_hex_letters": Spelling("0.0.202.254:443", "https://cafe/", same=False),
+    # The proxy writes the target a request names compressed too.
+    "an_ipv6_literal_the_request_wrote_out": Spelling(
+        "[2606:4700:4700:0:0:0:0:1111]:8443", "https://[2606:4700:4700::1111]:8443/"
+    ),
 }
 
 
@@ -314,10 +324,16 @@ class Sizing:
     places: int = 0  # what the core's proxy must hold; 0 when the core has no proxy
     raised_to: int | None = None  # the soft limit the core sets; None when it sets none
     says: tuple[str, ...] = ()  # fragments of the error the start raises; none when it starts
+    unsaid: tuple[str, ...] = ()  # fragments that error must not carry: a way out that fails
     refused: bool = field(default=False, kw_only=True)  # the system refuses to raise the limit
     proxied: bool = field(default=True, kw_only=True)  # `CoreConfig.egress`
     own: int = field(default=0, kw_only=True)  # places of a proxy the caller passes; 0 for none
     windows: bool = field(default=False, kw_only=True)  # the core runs on Windows
+
+    @property
+    def reads(self) -> bool:
+        """Whether the core reads the open-file limit: it has a proxy, and is not on Windows."""
+        return self.proxied and not self.windows
 
 
 # A tab gets 64 places, and a core never gives fewer than the 256 of a bare proxy. A place can
@@ -357,12 +373,38 @@ SIZINGS: Final[dict[str, Sizing]] = {
         ),
     ),
     "a_hard_limit_1_short_is_reported": Sizing(10, 1024, 1855, says=("may open 1855",)),
+    # Fewer tabs is a way out only while 1 tab would fit: 1 tab needs 800.
+    "a_hard_limit_no_tab_count_fits_offers_no_fewer_tabs": Sizing(
+        10,
+        799,
+        799,
+        says=("may open 799 (RLIMIT_NOFILE); raise that limit, since 1 tab alone needs 800.",),
+        unsaid=("ONYXWEB_SERVER_CONCURRENCY",),
+    ),
     "a_raise_the_system_refuses_is_reported": Sizing(
         10,
         256,
         RLIM_INFINITY,
-        says=("1856 open files", "may open 256", "RLIMIT_NOFILE", "ONYXWEB_SERVER_CONCURRENCY"),
+        says=("1856 open files", "may open 256", "RLIMIT_NOFILE", "1 tab alone needs 800"),
+        unsaid=("ONYXWEB_SERVER_CONCURRENCY",),
         refused=True,
+    ),
+    # A proxy the caller passes keeps its places whatever the tabs, so no tab takes 160 there.
+    "a_proxy_of_the_caller_s_offers_fewer_tabs_alone": Sizing(
+        10,
+        400,
+        500,
+        says=("8 places need 592", "may open 500", "or lower ONYXWEB_SERVER_CONCURRENCY."),
+        unsaid=("each tab",),
+        own=8,
+    ),
+    "a_proxy_of_the_caller_s_no_tab_count_fits": Sizing(
+        1,
+        400,
+        500,
+        says=("256 places need 800", "raise that limit, since 1 tab alone needs 800."),
+        unsaid=("ONYXWEB_SERVER_CONCURRENCY",),
+        own=256,
     ),
     # --- and a core with no proxy needs no room -------------------------------------------------
     "with_the_proxy_off_no_limit_is_read": Sizing(10, 64, 64, proxied=False),
@@ -1535,7 +1577,19 @@ async def test_stats() -> None:
             await proxy.aclose()
 
 
-@pytest.mark.parametrize("name", list(SIZINGS))
+# Windows has no `getrlimit` to replace, so only the rows that read no limit run there.
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(
+            name,
+            marks=pytest.mark.skipif(
+                sys.platform == "win32" and row.reads, reason="Windows has no open-file limit"
+            ),
+        )
+        for name, row in SIZINGS.items()
+    ],
+)
 @limited_to(QUICK_S)
 async def test_sizing(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, name: str
@@ -1560,8 +1614,9 @@ async def test_sizing(
             raise ValueError("not allowed to raise maximum limit")
         raised.append(limits)
 
-    monkeypatch.setattr("onyxweb_server.core.getrlimit", read_limit)
-    monkeypatch.setattr("onyxweb_server.core.setrlimit", raise_to)
+    # `raising=False`: on Windows the core imports neither, and a row that reads no limit runs.
+    monkeypatch.setattr("onyxweb_server.core.getrlimit", read_limit, raising=False)
+    monkeypatch.setattr("onyxweb_server.core.setrlimit", raise_to, raising=False)
     if row.windows:
         monkeypatch.setattr("onyxweb_server.core.sys.platform", "win32")
     caplog.set_level(DEBUG, logger="onyxweb_server")
@@ -1572,14 +1627,14 @@ async def test_sizing(
             ServerCore(config=config, egress=own)
         for fragment in row.says:
             assert fragment in str(told.value), str(told.value)
+        for fragment in row.unsaid:
+            assert fragment not in str(told.value), str(told.value)
         assert raised == [], "a start that failed changed the limit"
         return
     core = ServerCore(config=config, egress=own)
     try:
         assert core.stats()["egress_places"] == row.places
-        assert bool(read) is (row.proxied and not row.windows), (
-            "the limit was not read, or was read for no proxy or on Windows"
-        )
+        assert bool(read) is row.reads, "the limit was read with no proxy or on Windows, or unread"
         assert raised == ([(row.raised_to, row.hard)] if row.raised_to else [])
         # A process that changes its own limit says so, once, and says nothing when it does not.
         assert [r.getMessage() for r in caplog.records if "open-file limit" in r.getMessage()] == (
@@ -1592,10 +1647,23 @@ async def test_sizing(
             if row.raised_to
             else []
         )
-        # A limit read is logged at debug with what the places need, raised or not.
+        # A limit read is logged at debug with what the places need, raised or not. That is 2
+        # open files for each place, 32 for each tab and 256 more.
+        needed = 2 * row.places + 32 * row.tabs + 256
         fits = [r for r in caplog.records if "open files needed" in r.getMessage()]
-        assert [r.levelno for r in fits] == ([DEBUG] if read else [])
-        assert all(f"soft limit {row.soft}, hard limit {row.hard}" in r.getMessage() for r in fits)
+        assert [(r.levelno, r.getMessage()) for r in fits] == (
+            [
+                (
+                    DEBUG,
+                    (
+                        f"{row.places} egress places: {needed} open files needed, "
+                        f"soft limit {row.soft}, hard limit {row.hard}"
+                    ),
+                )
+            ]
+            if read
+            else []
+        )
     finally:
         await core.aclose()
 
@@ -1663,7 +1731,8 @@ class Attack:
 
     page: str  # html; `{secret}` is the internal origin
     start: str = "/page"  # where the fetch starts: a path on the public origin, or a full URL
-    refused: bool = False  # the fetch itself must raise `Refused("refused_url")`
+    # The fetch itself must raise `Refused("refused_url")`.
+    refused: bool = field(default=False, kw_only=True)
     # The browser aims at the private host, and the fetch is not refused.
     probes: bool = field(default=False, kw_only=True)
     # The fetch fails as the browser's own error, and is not named a refusal.
@@ -1671,7 +1740,8 @@ class Attack:
     wait_ms: int = 0
     shows: tuple[str, ...] = ()  # fragments the fetched page must carry
     extra: dict[str, str] = field(default_factory=dict)  # more public paths: path -> html
-    udp: bool = False  # the page aims UDP at the private host, which the proxy never sees
+    # The page aims UDP at the private host, which the proxy never sees.
+    udp: bool = field(default=False, kw_only=True)
     engine: str = "full"
 
 
@@ -1913,7 +1983,7 @@ async def test_flood(
             await pressure.fill()
             batching = create_task(
                 core.batch(
-                    [first, flood], FetchOptions(engine="shell", wait_ms=2000), session="flood"
+                    [first, flood], FetchOptions(engine="shell", wait_ms=5000), session="flood"
                 )
             )
             await _until(lambda: proxy.turned_away >= 1, within=20)  # the first URL's connection

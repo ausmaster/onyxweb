@@ -111,15 +111,28 @@ class EgressFull(Refused):
 class OpenFileLimit(OSError):
     """The process may open fewer files than the places of its egress proxy need."""
 
-    def __init__(self, places: int, needed: int, allowed: int) -> None:
-        """Say what `places` need, what the process may open, and the 2 ways out."""
+    def __init__(
+        self, places: int, needed: int, allowed: int, *, least: int, per_tab: bool
+    ) -> None:
+        """Say what `places` need, what the process may open, and each way out that works.
+
+        `least` is what 1 tab needs: fewer tabs are a way out only while it fits. `per_tab` says
+        the places follow the tabs, as they do for a proxy the core builds itself.
+        """
+        if allowed < least:
+            out = f"raise that limit, since 1 tab alone needs {least}."
+        elif per_tab:
+            out = (
+                "raise that limit, or lower ONYXWEB_SERVER_CONCURRENCY: each tab over "
+                f"{MAX_CONNECTIONS // PLACES_PER_TAB} takes "
+                f"{PLACES_PER_TAB * SOCKETS_PER_PLACE + WAITING_PER_TAB} open files, and each of "
+                f"the first {MAX_CONNECTIONS // PLACES_PER_TAB} takes {WAITING_PER_TAB}."
+            )
+        else:
+            out = "raise that limit, or lower ONYXWEB_SERVER_CONCURRENCY."
         super().__init__(
             f"the egress proxy's {places} places need {needed} open files, and this process "
-            f"may open {allowed} (RLIMIT_NOFILE); raise that limit, or lower "
-            "ONYXWEB_SERVER_CONCURRENCY: each tab over "
-            f"{MAX_CONNECTIONS // PLACES_PER_TAB} takes "
-            f"{PLACES_PER_TAB * SOCKETS_PER_PLACE + WAITING_PER_TAB} open files, and each of the "
-            f"first {MAX_CONNECTIONS // PLACES_PER_TAB} takes {WAITING_PER_TAB}."
+            f"may open {allowed} (RLIMIT_NOFILE); {out}"
         )
 
 
@@ -864,6 +877,8 @@ class ServerCore:
         self._failures: Counter[str] = Counter()  # by cause, as `_Call` names it
         self._guard = url_guard
         self._store = PageStore(config.max_pages, config.max_store_bytes)
+        # A proxy the core builds follows its tabs; one the caller passes keeps its places.
+        per_tab = egress is None
         if egress is None and config.egress and make_client is None:
             # Never fewer places than a bare proxy has, which 0.1.3 gave at any tab count.
             egress = EgressProxy(places=max(MAX_CONNECTIONS, PLACES_PER_TAB * config.concurrency))
@@ -890,13 +905,17 @@ class ServerCore:
             # Raise a soft limit below the need. "No limit" is -1 before Python 3.15 and the
             # largest number from then on, so it is asked for by name before either is compared.
             if soft != RLIM_INFINITY and soft < needed:
+                # Name what 1 tab needs: fewer tabs are a way out only while it fits
+                one_tab = max(MAX_CONNECTIONS, PLACES_PER_TAB) if per_tab else places
+                least = one_tab * SOCKETS_PER_PLACE + WAITING_PER_TAB + SPARE_FILES
                 # Refuse to start under a hard limit below the need
                 if hard != RLIM_INFINITY and hard < needed:
-                    raise OpenFileLimit(places, needed, hard)
+                    raise OpenFileLimit(places, needed, hard, least=least, per_tab=per_tab)
+                # Ask for the raise, which the system may still refuse
                 try:
                     setrlimit(RLIMIT_NOFILE, (needed, hard))
                 except (OSError, ValueError) as err:
-                    raise OpenFileLimit(places, needed, soft) from err
+                    raise OpenFileLimit(places, needed, soft, least=least, per_tab=per_tab) from err
                 log.info(
                     f"raised the open-file limit from {soft} to {needed} for {places} egress places"
                 )
@@ -1029,7 +1048,7 @@ class ServerCore:
             url: The URL to fetch; the guard refuses anything that is not public http(s).
             options: What the caller may ask of the fetch; see `FetchOptions`.
             select: Names in `VIEWS` to answer with instead of the page, as `Selected`. The
-                `ALWAYS` views come with any selection, so an empty one is the verdict alone.
+                `ALWAYS` views come with any selection, so an empty one is those 3 alone.
             session: An id of the caller's own. Naming one fetches on that session's tab, which
                 carries what the first fetch left in it — a cookie, a `localStorage` entry — so a
                 link whose next step depends on the page above it can be followed. It leases a tab
@@ -1146,8 +1165,8 @@ class ServerCore:
                     f"{self._config.max_batch} (ONYXWEB_SERVER_MAX_BATCH)."
                 )
 
-            def verdict(url: str) -> Refused | None:
-                """The refusal this URL earns, or None; a caller's guard may raise any Refused."""
+            def screen(url: str) -> Refused | None:
+                """Return the refusal this URL earns, or None; a caller's guard may raise any."""
                 try:
                     self._guard(url)
                 except Refused as refusal:
@@ -1155,16 +1174,16 @@ class ServerCore:
                 return None
 
             with _EgressWatch(self._egress, urls) as watch:
-                verdicts = await gather(*(to_thread(verdict, url) for url in urls))
+                screened = await gather(*(to_thread(screen, url) for url in urls))
                 allowed = [
-                    url for url, refusal in zip(urls, verdicts, strict=True) if refusal is None
+                    url for url, refusal in zip(urls, screened, strict=True) if refusal is None
                 ]
                 fetched = (
                     await self._batch(allowed, options, wanted, held, session) if allowed else []
                 )
                 pending = iter(fetched)
                 results: list[RenderResult | Exception] = []
-                for url, refusal in zip(urls, verdicts, strict=True):
+                for url, refusal in zip(urls, screened, strict=True):
                     item = refusal if refusal is not None else next(pending)
                     if watch.gave("full", url, item):
                         item = watch.fullness(url)

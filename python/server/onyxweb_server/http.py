@@ -1,13 +1,14 @@
 """The HTTP front-end: one route per browser operation, whole pages on the wire.
 
 A program calling this wants the page, not a digest of it. ``POST /fetch`` answers with
-`RenderResult.snapshot()` as JSON, and ``RenderResult.load`` rebuilds the page from it; given
-``select``, it answers with just the views of the page named there instead (`Selected`), with
-the final URL, status and anti-bot verdict always among them. ``POST /screenshot`` answers with
-the image itself. ``POST /fetch_all`` answers with one JSON object holding both, the image as
-base64. ``POST /batch`` answers with one line of JSON per URL, in the order given, each a
-snapshot, a selection, or that URL's own failure. JSON is compressed with zstd when the caller
-accepts it. The server holds nothing between requests.
+`RenderResult.snapshot()` as JSON, and ``RenderResult.load`` rebuilds the page from it. Given
+``select``, it answers with the views of the page named there instead (`Selected`), with the
+final URL, status and `anti_bot` flag always among them.
+
+``POST /screenshot`` answers with the image itself. ``POST /fetch_all`` answers with one JSON
+object holding both, the image as base64. ``POST /batch`` answers with one line of JSON per URL,
+in the order given, each a snapshot, a selection, or that URL's own failure. JSON is compressed
+with zstd when the caller accepts it. The server holds nothing between requests.
 
 Every route goes through `ServerCore`, so the URL guard and the ceilings apply as they do for
 MCP. A request model lists every field its route accepts and forbids the rest, and the fields

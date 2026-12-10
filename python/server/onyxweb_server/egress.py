@@ -81,6 +81,8 @@ PLACE_WAIT_S: Final = 10  # seconds
 # any other target, a redirect's or another page's request, it keeps the last this many, once
 # for all sets.
 VERDICT_MEMORY: Final = 1024  # verdicts; 1024 take about 290 KiB (tracemalloc)
+# The characters of an IPv4 host in any form a URL parser reads: `[0-9a-fx.]+`.
+_IPV4_FORMS: Final = frozenset("0123456789abcdefx.")
 
 REASONS: Final = {
     200: "Connection Established",
@@ -126,13 +128,18 @@ def resolve_host(host: str) -> list[Address]:
 def _spelled(host: str) -> str:
     """Write `host` the one way the proxy compares hosts: lower case, no trailing dot, IDNA.
 
-    An IPv6 literal is written compressed, as a browser sends it. The standard codec follows
-    IDNA 2003. The few names later rules map differently (``ß``, a final sigma) stay apart, and
-    a name the codec cannot carry stays as it is written.
+    An IP address is written as a browser sends it. An IPv6 literal is compressed. An IPv4 host
+    in a short, octal, hex or 1-number form is read as a URL parser reads it (`inet_aton`), and
+    written in full. The standard codec follows IDNA 2003. The few names later rules map
+    differently (``ß``, a final sigma) stay apart, and a name the codec cannot carry stays as
+    it is written.
     """
     host = host.lower().rstrip(".")
     with suppress(ValueError):
         return ip_address(host).compressed
+    if host and set(host) <= _IPV4_FORMS:
+        with suppress(OSError):  # a name of hex letters, such as `cafe`, is no address
+            return str(IPv4Address(socket.inet_aton(host)))
     with suppress(UnicodeError):
         host = host.encode("idna").decode("ascii")
     return host

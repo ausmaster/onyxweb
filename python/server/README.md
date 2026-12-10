@@ -29,7 +29,17 @@ Every body is a JSON object sent with `Content-Type: application/json`. A route 
 | `/fetch_all` | the `/fetch` fields but `select`, plus `full_page`, `format` and `quality` |
 | `/batch` | `urls` in place of `url`, and the other `/fetch` fields, applied to every URL |
 
-`select` asks for views of the page instead of the page: a list of names, answered with one key per name. The names are the page's own views, in the order they come back after `final_url`, `status_code` and `anti_bot`: `title`; `published`, the date the page states it was published, as `{"date", "source"}` with the claim it came from; `main_text`, the content block with navigation, headers, footers and forms left out; `text`, everything the page displays; `html`; `elapsed_s`; `errors`; `console_messages`; `metadata`; `headers`; and the buckets `scripts`, `styles`, `iframes`, `comments`, `forms`, `meta`, `json_ld`, `links` and `images`, each a list of its records. Each is encoded as the snapshot encodes it. `final_url`, `status_code` and `anti_bot` come with every selection, so a challenge page is never read as content without its verdict beside it, and `"select": []` answers with those three alone. Only the views named are computed, and the keys come in that fixed order however they were named, so the same names over the same HTML give the same bytes. `ONYXWEB_SERVER_MAX_PAGE_BYTES` measures the selection rather than the page, so a page too large to send whole can still answer with its text. A name that is no view is refused with the list of those that are. A selection is not a snapshot, and `RenderResult.load` does not read one; a view the library gains is one row in `onyxweb_server.core.VIEWS`.
+`select` asks for views of the page instead of the page: a list of names, answered with 1 key per name. Each name is 1 of the page's own views. They come back in this order, after `final_url`, `status_code` and `anti_bot`:
+- `title`;
+- `published`, the date the page states it was published, as `{"date", "source"}` with the claim it came from;
+- `main_text`, the content block with navigation, headers, footers and forms left out;
+- `text`, everything the page displays;
+- `html`, `elapsed_s`, `errors`, `console_messages`, `metadata` and `headers`;
+- the buckets `scripts`, `styles`, `iframes`, `comments`, `forms`, `meta`, `json_ld`, `links` and `images`, each a list of its records.
+
+Each is encoded as the snapshot encodes it. `final_url`, `status_code` and `anti_bot` come with every selection, so a challenge page is never read as content without its `anti_bot` flag. `"select": []` answers with those 3 alone. Only the views named are computed. The keys come in that fixed order however they were named, so the same names over the same HTML give the same bytes.
+
+`ONYXWEB_SERVER_MAX_PAGE_BYTES` measures the selection rather than the page, so a page too large to send whole can still answer with its text. A name that is no view is refused with the list of those that are. A selection is not a snapshot, and `RenderResult.load` does not read one. A view the library gains is 1 row in `onyxweb_server.core.VIEWS`.
 
 Send `Accept-Encoding: zstd` to get JSON compressed (about 9x on a 7 MB page). A batch is compressed as it is written, and an image never is. `scripts`, `post_load_scripts` and `actions` are refused with a 400, because the server never runs caller-supplied JavaScript, and so is a private, loopback or link-local address. The server holds nothing between requests.
 
@@ -86,13 +96,13 @@ Each fetch reads its own record of the proxy's verdicts, from its start to its r
 
 The proxy has 64 places for each tab of `CONCURRENCY`, and never fewer than 256: 256 from 1 to 4 tabs, 640 at 10 tabs. A place serves 1 connection, and can hold 2 sockets. A connection that waits for a place holds 1 socket. The count of waiting connections has no cap, and the server leaves room for 32 of them for each tab. So it needs 2 open files for each place, 32 for each tab and 256 more. That is 800 at 1 tab, 896 at 4 tabs and 1856 at 10 tabs.
 
-At start the server raises its soft open-file limit (`RLIMIT_NOFILE`) to that, when the limit is lower. Under a hard limit below that it does not start: it exits 1, and names the limit and `ONYXWEB_SERVER_CONCURRENCY`. Windows has no such limit, so nothing is checked there.
+At start the server raises its soft open-file limit (`RLIMIT_NOFILE`) to that, when the limit is lower. Under a hard limit below that it does not start: it exits 1 and names the limit. It names `ONYXWEB_SERVER_CONCURRENCY` as a way out only when 1 tab would fit, since 1 tab needs 800 open files. Windows has no such limit, so nothing is checked there.
 
 A browser keeps the connections of pages it has left, so on a busy server the places fill with tunnels that carry nothing. The proxy then does this:
 
 - **Eviction.** A connection that finds no place free closes the tunnel that has been silent longest. The freed place goes to the connection that has waited longest.
 - **Floor.** The proxy keeps every tunnel until it has been silent for `MAX_TIMEOUT_MS`: 60 s by default, and never less than 30 s. A tunnel waiting on a slow answer looks idle, and the floor protects it. A lower `MAX_TIMEOUT_MS` frees places sooner, and a higher one protects slower pages.
-- **Bounded wait.** A connection waits up to 10 s for a place. The proxy then turns it away. When that connection was the fetch's own, the fetch fails as `egress_full`: a 503 over HTTP, a tool error over MCP. A connection is the fetch's own when it goes to the host and port of its URL, or to where a plain-http redirect led. Case, a trailing dot, how an IPv6 address is written, and most international names do not matter.
+- **Bounded wait.** A connection waits up to 10 s for a place. The proxy then turns it away. When that connection was the fetch's own, the fetch fails as `egress_full`: a 503 over HTTP, a tool error over MCP. A connection is the fetch's own when it goes to the host and port of its URL, or to where a plain-http redirect led. Case, a trailing dot, how an IP address is written, and most international names do not matter.
 - **Counters.** `/health` shows `egress_places`, the places held (`egress_held`), connections waiting (`egress_waiting`), tunnels closed to make room (`egress_evictions`) and connections turned away (`egress_turned_away`).
 
 A full proxy stops these fetches without naming them `egress_full`. The counters and the log still show each:
@@ -102,7 +112,6 @@ A full proxy stops these fetches without naming them `egress_full`. The counters
 | `timeout_ms` under 10 s | `navigation_timeout` | Its own time runs out while its connection still waits. |
 | An https redirect to a host or port that is turned away | `cdp`, a 502 | The browser reports a failed tunnel, and not which host it was for. |
 | An https host whose name the browser spells differently (a name with `ß`) | `cdp`, a 502 | The comparison follows older rules for international names. |
-| An https URL with an IPv4 address in short form (`https://1.1/` for 1.0.0.1) | `cdp`, a 502 | The browser writes the address in full, and the proxy compares the URL as written. |
 | A redirect whose verdict more than 1024 later verdicts pushed out | `cdp` over https; over http, the proxy's own 503 page, as the page | A fetch keeps the last 1024 verdicts for targets other than its own URLs. |
 
 Know these limits too:
