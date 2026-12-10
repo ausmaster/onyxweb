@@ -6,14 +6,16 @@ never a traceback. Starting a server is C13's (MCP) and C15's (HTTP) business, s
 server serves until its client leaves. One subprocess case per front-end proves a missing extra
 exits 1 and names the fix. ``BINDS`` pin which addresses ``http`` listens on: loopback freely,
 anything else only with ``ONYXWEB_SERVER_TOKEN`` set. ``LIMITED`` pin a start under an open-file
-limit: a hard limit too low for the egress proxy's places exits 1 and names it.
+limit. A hard limit too low for the egress proxy's places exits 1 and names the limit, and so
+does a raise the system refuses.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from subprocess import run
 from sys import executable
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import pytest
 import uvicorn
@@ -124,15 +126,28 @@ def test_a_public_bind_needs_a_token(
         assert "ONYXWEB_SERVER_TOKEN" in err and host in err
 
 
-Start = tuple[str, int, int]  # command, hard open-file limit, exit code
+@dataclass(frozen=True)
+class Start:
+    """A front-end started under an open-file limit, and what it says."""
 
-# Command, hard open-file limit -> exit code. The soft limit is 1024, and the 640 places of
-# 10 tabs need 1856 open files.
+    command: Literal["mcp", "http"]
+    hard: int  # the hard open-file limit; the soft limit is 1024
+    code: int  # the exit code
+    says: tuple[str, ...] = ()  # fragments of stderr after the shared start, for exit 1
+    refused: bool = field(default=False, kw_only=True)  # the system refuses to raise the limit
+
+
+# A row is a start of 10 tabs, whose 640 places need 1856 open files.
+TOO_LOW: Final = ("may open 1855", "RLIMIT_NOFILE", "ONYXWEB_SERVER_CONCURRENCY")
+# The system's own refusal is kept, beside what the server makes of it.
+REFUSED: Final = ("refused to raise", "from 1024 to 1856", "the system said: the cap said no")
 LIMITED: Final[dict[str, Start]] = {
-    "mcp_under_a_hard_limit_too_low": ("mcp", 1855, 1),
-    "http_under_a_hard_limit_too_low": ("http", 1855, 1),
-    "mcp_with_room_to_raise_its_limit": ("mcp", 1856, 0),
-    "http_with_room_to_raise_its_limit": ("http", 1856, 0),
+    "mcp_under_a_hard_limit_too_low": Start("mcp", 1855, 1, TOO_LOW),
+    "http_under_a_hard_limit_too_low": Start("http", 1855, 1, TOO_LOW),
+    "mcp_with_room_to_raise_its_limit": Start("mcp", 1856, 0),
+    "http_with_room_to_raise_its_limit": Start("http", 1856, 0),
+    "mcp_whose_raise_the_system_refuses": Start("mcp", 4096, 1, REFUSED, refused=True),
+    "http_whose_raise_the_system_refuses": Start("http", 4096, 1, REFUSED, refused=True),
 }
 
 
@@ -145,30 +160,33 @@ def test_open_file_limit(
     It stands alone because the limit is the process's own: it is replaced here, and each
     front-end's ``run`` with it. ``SERVER_COMMANDS`` drives arguments only.
     """
-    command, hard, code = LIMITED[name]
+    row = LIMITED[name]
     started: list[object] = []
     raised: list[tuple[int, int]] = []
 
     def run_mcp(server: FastMCP) -> None:
         started.append(server)
 
+    def raise_to(_resource: int, limits: tuple[int, int]) -> None:
+        if row.refused:
+            raise PermissionError("the cap said no")
+        raised.append(limits)
+
     monkeypatch.setenv("ONYXWEB_SERVER_CONCURRENCY", "10")
-    monkeypatch.setattr("onyxweb_server.core.getrlimit", lambda _resource: (1024, hard))
-    monkeypatch.setattr(
-        "onyxweb_server.core.setrlimit", lambda _resource, limits: raised.append(limits)
-    )
+    monkeypatch.setattr("onyxweb_server.core.getrlimit", lambda _resource: (1024, row.hard))
+    monkeypatch.setattr("onyxweb_server.core.setrlimit", raise_to)
     monkeypatch.setattr(uvicorn, "run", lambda app, **_kw: started.append(app))
     monkeypatch.setattr(FastMCP, "run", run_mcp)
-    exited = server_main([command])
+    exited = server_main([row.command])
     captured = capfd.readouterr()
-    assert exited == code, captured.err
-    if code == 0:
-        assert (len(started), raised) == (1, [(1856, hard)]), captured.err
+    assert exited == row.code, captured.err
+    if row.code == 0:
+        assert (len(started), raised) == (1, [(1856, row.hard)]), captured.err
         return
     assert (started, raised, captured.out) == ([], [], "")
     assert captured.err.startswith(
         "onyxweb-server: the egress proxy's 640 places need 1856 open files"
     )
-    for fragment in (f"may open {hard}", "RLIMIT_NOFILE", "ONYXWEB_SERVER_CONCURRENCY"):
+    for fragment in row.says:
         assert fragment in captured.err, captured.err
     assert "Traceback" not in captured.err

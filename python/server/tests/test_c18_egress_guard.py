@@ -52,6 +52,7 @@ from onyxweb_server.core import (
     EgressFull,
     FetchOptions,
     OpenFileLimit,
+    RaiseRefused,
     Refused,
     ServerCore,
     check_url,
@@ -387,26 +388,42 @@ SIZINGS: Final[dict[str, Sizing]] = {
         unsaid=("ONYXWEB_SERVER_CONCURRENCY",),
     ),
     # A refused raise fails at a cap the system sets below the hard limit (on macOS,
-    # `kern.maxfilesperproc`). The hard limit is the most the process can reach. 1 tab's 800 fits
-    # under it here, so fewer tabs is a way out that can work.
+    # `kern.maxfilesperproc`). That cap is the limit to raise, and no call reads it. The hard limit
+    # is the most the process can reach, and the 800 open files of 1 tab fit under it here. So fewer
+    # tabs is a way out that can work.
     "a_raise_the_system_refuses_is_reported": Sizing(
         10,
         256,
         RLIM_INFINITY,
         says=(
-            "1856 open files",
-            "may open 256 (RLIMIT_NOFILE); raise that limit, or lower ONYXWEB_SERVER_CONCURRENCY",
+            (
+                "640 places need 1856 open files, and the system refused to raise this "
+                "process's limit (RLIMIT_NOFILE) from 256 to 1856; raise the system's cap on "
+                "open files per process, or lower ONYXWEB_SERVER_CONCURRENCY"
+            ),
             "each tab over 4 takes 160 open files",
         ),
-        unsaid=("1 tab alone",),
+        unsaid=("1 tab alone", "may open"),
         refused=True,
     ),
     "a_raise_refused_under_a_hard_limit_offers_fewer_tabs": Sizing(
         10,
         256,
         4096,
-        says=("may open 256 (RLIMIT_NOFILE)", "or lower ONYXWEB_SERVER_CONCURRENCY: each tab"),
+        says=("from 256 to 1856", "or lower ONYXWEB_SERVER_CONCURRENCY: each tab"),
         unsaid=("1 tab alone",),
+        refused=True,
+    ),
+    # 1 tab is the floor, so fewer tabs is no way out of a refused raise.
+    "a_raise_refused_at_1_tab_offers_no_fewer_tabs": Sizing(
+        1,
+        256,
+        RLIM_INFINITY,
+        says=(
+            "from 256 to 800",
+            "raise the system's cap on open files per process, since 1 tab alone needs 800.",
+        ),
+        unsaid=("ONYXWEB_SERVER_CONCURRENCY",),
         refused=True,
     ),
     # A proxy the caller passes keeps its places whatever the tabs, so no tab takes 160 there.
@@ -1308,8 +1325,8 @@ async def test_verdict_cost(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_dropped_set(monkeypatch: pytest.MonkeyPatch) -> None:
     """A set its holder drops without closing it leaves the proxy, so it cannot leak.
 
-    No other test fits: every other test closes each set it opens. `watching` counts the sets
-    open now. An embedder that forgets `close` drops its last reference to the set, and the
+    No other test fits: no other test collects a set on another thread. `watching` counts the
+    sets open now. An embedder that forgets `close` drops its last reference to the set, and the
     proxy holds none of its own.
 
     A set dropped inside a reference cycle dies wherever the collector runs: here a worker
@@ -1327,19 +1344,20 @@ async def test_dropped_set(monkeypatch: pytest.MonkeyPatch) -> None:
     kept.close()  # twice is harmless
     assert proxy.watching == 0
 
-    # Record the thread each let-go runs on.
-    threads: list[int] = []
+    # Record each let-go: its thread, and the targets it let go of
+    let_go: list[tuple[int, frozenset[tuple[str, int]]]] = []
     unwatch = _Record.unwatch
 
     def recorded(record: _Record, targets: frozenset[tuple[str, int]]) -> None:
-        threads.append(get_ident())
+        let_go.append((get_ident(), targets))
         unwatch(record, targets)
 
     monkeypatch.setattr(_Record, "unwatch", recorded)
     automatic = isenabled()
     disable()  # only the worker collects
     try:
-        cycle: list[object] = [proxy.verdicts(["https://example.test/"])]
+        # The cycle's set has a host of its own, so only its own let-go can name that host
+        cycle: list[object] = [proxy.verdicts(["https://cycle.test/"])]
         cycle.append(cycle)
         del cycle
         worker = Thread(target=collect)
@@ -1350,8 +1368,9 @@ async def test_dropped_set(monkeypatch: pytest.MonkeyPatch) -> None:
     finally:
         if automatic:
             enable()
-    assert threads, "the collected set never let go of its target"
-    assert set(threads) == {get_ident()}, "a set collected on a worker let go of its target there"
+    cycle_host = [thread for thread, targets in let_go if ("cycle.test", 443) in targets]
+    assert cycle_host, "the collected set never let go of its target"
+    assert cycle_host == [get_ident()], "a set collected on a worker let go of its target there"
 
 
 @limited_to(QUICK_S)
@@ -1694,6 +1713,7 @@ async def test_sizing(
     if row.says:
         with pytest.raises(OpenFileLimit) as told:
             ServerCore(config=config, egress=own)
+        assert isinstance(told.value, RaiseRefused) is row.refused, repr(told.value)
         for fragment in row.says:
             assert fragment in str(told.value), str(told.value)
         for fragment in row.unsaid:

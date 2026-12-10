@@ -88,7 +88,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             server = build_server()
         except OpenFileLimit as ofl:  # the message names the limit, and each way out that works
-            sys.stderr.write(f"onyxweb-server: {ofl}\n")
+            # Keep a refusal's own words: they name the cap that said no
+            why = ofl.__cause__
+            said = "" if why is None else f"onyxweb-server: the system said: {why}\n"
+            sys.stderr.write(f"onyxweb-server: {ofl}\n{said}")
             return 1
         # Nothing but the protocol may reach stdout until the client leaves.
         server.run()
@@ -111,8 +114,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         try:
             app = build_app()
-        except OpenFileLimit as ofl:
-            sys.stderr.write(f"onyxweb-server: {ofl}\n")
+        except OpenFileLimit as ofl:  # the message names the limit, and each way out that works
+            # Keep a refusal's own words: they name the cap that said no
+            why = ofl.__cause__
+            said = "" if why is None else f"onyxweb-server: the system said: {why}\n"
+            sys.stderr.write(f"onyxweb-server: {ofl}\n{said}")
             return 1
         uvicorn.run(app, host=args.host, port=args.port)
     return 0

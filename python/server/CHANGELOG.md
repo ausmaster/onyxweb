@@ -12,10 +12,13 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
 - **Breaking:** At start the server raises its soft open-file limit (`RLIMIT_NOFILE`) to what
   its places need, when the limit is lower. It needs 2 open files for each place, 32 for each
   tab and 256 more. That is 800 at 1 tab, 896 at 4 tabs and 1856 at 10 tabs. Under a hard limit
-  below that, or when the system refuses the raise, `onyxweb-server` exits 1 and names the limit.
-  It names `ONYXWEB_SERVER_CONCURRENCY` as a way out only when 1 tab (800) fits under the hard
-  limit. A `ServerCore` raises `OpenFileLimit` (an `OSError`) there, and on Windows, which has
-  no such limit, nothing is checked.
+  below that, `onyxweb-server` exits 1 and names the limit.
+
+  When the system refuses the raise, it exits 1, names the system's cap as the limit to raise,
+  and repeats the system's own words. It names `ONYXWEB_SERVER_CONCURRENCY` as a way out only
+  from 2 tabs up, and only when 1 tab (800 open files) fits under the hard limit. A
+  `ServerCore` raises `OpenFileLimit` (an `OSError`) there, or its subclass `RaiseRefused` for
+  a refused raise. On Windows, which has no such limit, nothing is checked.
 - **Breaking:** A redirect over https to a private address fails as `cdp` (a 502), where 0.1.3
   named it `refused_url` (a 400). The browser reports a failed tunnel there, and not which host
   it was for. The address is not reached either way. A private start URL, and a plain-http

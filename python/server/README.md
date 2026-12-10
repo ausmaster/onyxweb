@@ -94,9 +94,13 @@ The proxy sends its verdict on a request it stops in an `X-Onyxweb-Egress` heade
 
 Each fetch reads the proxy's 1 record of its verdicts, from its start to its result. The record keeps every verdict for the fetch's own URLs. It keeps the last 1024 verdicts for other targets: a redirect's target, or another page's request. So no page can push out the verdict for another fetch's own URL. A page that has the proxy refuse more than 1024 targets can push out a redirect's verdict: the table below lists that fetch. The proxy keeps each verdict once for all fetches in flight, so a fetch waiting in a queue costs it no work per verdict.
 
-The proxy has 64 places for each tab of `CONCURRENCY`, and never fewer than 256: 256 from 1 to 4 tabs, 640 at 10 tabs. A place serves 1 connection, and can hold 2 sockets. A connection that waits for a place holds 1 socket. The count of waiting connections has no cap, and the server leaves room for 32 of them for each tab. So it needs 2 open files for each place, 32 for each tab and 256 more. That is 800 at 1 tab, 896 at 4 tabs and 1856 at 10 tabs.
+The proxy has 64 places for each tab of `CONCURRENCY`, and never fewer than 256. That is 256 places from 1 to 4 tabs, and 640 places at 10 tabs.
 
-At start the server raises its soft open-file limit (`RLIMIT_NOFILE`) to that, when the limit is lower. Under a hard limit below that it does not start: it exits 1 and names the limit. When the system refuses the raise, it exits 1 the same way. It names `ONYXWEB_SERVER_CONCURRENCY` as a way out only when 1 tab fits under the hard limit, since 1 tab needs 800 open files. Windows has no such limit, so nothing is checked there.
+A place serves 1 connection, and can hold 2 sockets. A connection that waits for a place holds 1 socket. The count of waiting connections has no cap, and the server leaves room for 32 of them for each tab. So it needs 2 open files for each place, 32 for each tab and 256 more. That is 800 at 1 tab, 896 at 4 tabs and 1856 at 10 tabs.
+
+At start the server raises its soft open-file limit (`RLIMIT_NOFILE`) to that, when the limit is lower. Under a hard limit below that it does not start: it exits 1 and names the limit.
+
+When the system refuses the raise, it exits 1 too. It then names the system's cap as the limit to raise, and repeats the system's own words. It offers to lower `ONYXWEB_SERVER_CONCURRENCY` only from 2 tabs up. 1 tab must also fit under the hard limit, since 1 tab needs 800 open files. Windows has no such limit, so nothing is checked there.
 
 A browser keeps the connections of pages it has left, so on a busy server the places fill with tunnels that carry nothing. The proxy then does this:
 

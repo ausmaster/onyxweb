@@ -169,7 +169,7 @@ class _Record:
     _watched: Counter[Target]  # targets open sets hold as their own, with how many sets do
     _own: dict[Given, int]  # the last number of each verdict for a watched target
     _recent: dict[Given, int]  # the last number of each of the last verdicts, oldest first
-    # Targets of sets that were collected, to let go of on the proxy's own thread. The collector
+    # Targets of sets closed or collected, to let go of on the proxy's own thread. The collector
     # runs a set's finalizer in whichever thread it runs in, so the finalizer only queues.
     _released: SimpleQueue[frozenset[Target]]
 
@@ -181,8 +181,18 @@ class _Record:
         self._recent = {}
         self._released = SimpleQueue()
 
+    def __let_go(self) -> None:
+        """Let go of the targets of each set closed or collected since the last call."""
+        with suppress(Empty):
+            while True:
+                self.unwatch(self._released.get_nowait())
+
     def note(self, given: Given) -> None:
-        """Give `given` the next number, and keep it."""
+        """Give `given` the next number, and keep it.
+
+        The targets of sets closed or collected since the last use are let go of first.
+        """
+        # Let go of what closed or collected sets held
         self.__let_go()
         # Number it, and keep it for as long as a set holds its target
         self.given += 1
@@ -196,7 +206,10 @@ class _Record:
             del self._recent[next(iter(self._recent))]
 
     def watch(self, targets: frozenset[Target]) -> None:
-        """Keep every verdict for `targets` from now on, until `unwatch`."""
+        """Keep every verdict for `targets` from now on, until `unwatch`.
+
+        The targets of sets closed or collected since the last use are let go of first.
+        """
         self.__let_go()
         self._watched.update(targets)
 
@@ -210,19 +223,16 @@ class _Record:
                     self._own.pop((verdict, *target), None)
 
     def release(self, targets: frozenset[Target]) -> None:
-        """Queue the targets of a collected set; any thread may call this, the collector too."""
+        """Queue the targets of a set closed or collected; any thread may call this."""
         self._released.put(targets)
 
     def number(self, given: Given) -> int:
-        """Return the last number `given` had, or 0 when it is not kept."""
+        """Return the last number `given` had, or 0 when it is not kept.
+
+        The targets of sets closed or collected since the last use are let go of first.
+        """
         self.__let_go()
         return self._own.get(given) or self._recent.get(given, 0)
-
-    def __let_go(self) -> None:
-        """Let go of the targets of each set collected since the last call, on this thread."""
-        with suppress(Empty):
-            while True:
-                self.unwatch(self._released.get_nowait())
 
 
 class Verdicts:
@@ -233,7 +243,8 @@ class Verdicts:
     the last `VERDICT_MEMORY` the proxy gave are kept. A page that has the proxy refuse more
     pushes out the oldest of them, and never a verdict for the fetch's own URLs. The proxy
     keeps each verdict once for all its sets (`_Record`), so a set costs it no work per
-    verdict.
+    verdict. Only the proxy's loop thread may call `EgressProxy.verdicts` and `gave`, while
+    `close` is safe on any thread.
     """
 
     _own: frozenset[Target]  # the targets of the fetch's own URLs

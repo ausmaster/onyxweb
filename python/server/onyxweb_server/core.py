@@ -22,7 +22,7 @@ from os import environ
 from re import compile
 from time import monotonic
 from types import TracebackType
-from typing import Any, Final, Literal, Protocol, Self, TypeVar, cast, overload
+from typing import Any, ClassVar, Final, Literal, Protocol, Self, TypeVar, cast, overload
 from urllib.parse import urlsplit
 
 import onyxweb
@@ -111,37 +111,56 @@ class EgressFull(Refused):
 class OpenFileLimit(OSError):
     """The process may open fewer files than the places of its egress proxy need."""
 
+    # What is wrong, from `allowed` and `needed`; a subclass names another fault
+    _fault: ClassVar[str] = "this process may open {allowed} (RLIMIT_NOFILE)"
+    _limit: ClassVar[str] = "that limit"  # the limit the remedy raises
+
     def __init__(
         self, places: int, needed: int, allowed: int, *, alone: int | None, per_tab: bool
     ) -> None:
         """Say what `places` need, what the process may open, and each way out that works.
 
         Args:
-            places: The egress proxy's places.
+            places: How many connections the egress proxy serves at once.
             needed: The open files they need.
             allowed: The limit the process has now: the hard limit, or the soft limit whose
                 raise the system refused.
-            alone: The open files 1 tab needs, when that is more than the hard limit; else None.
-                Fewer tabs are a way out only when 1 tab fits under the hard limit, the most the
-                process may raise its own limit to.
+            alone: The open files 1 tab needs, when fewer tabs cannot help; else None. They
+                cannot help at 1 tab, the floor. Nor can they when 1 tab needs more than the
+                hard limit, the most the process may raise its own limit to.
             per_tab: Whether the places follow the tabs, as for a proxy the core builds itself.
         """
         out: str
         if alone is not None:
-            out = f"raise that limit, since 1 tab alone needs {alone}."
+            out = f"raise {self._limit}, since 1 tab alone needs {alone}."
         elif per_tab:
             out = (
-                "raise that limit, or lower ONYXWEB_SERVER_CONCURRENCY: each tab over "
+                f"raise {self._limit}, or lower ONYXWEB_SERVER_CONCURRENCY: each tab over "
                 f"{MAX_CONNECTIONS // PLACES_PER_TAB} takes "
                 f"{PLACES_PER_TAB * SOCKETS_PER_PLACE + WAITING_PER_TAB} open files, and each of "
                 f"the first {MAX_CONNECTIONS // PLACES_PER_TAB} takes {WAITING_PER_TAB}."
             )
         else:
-            out = "raise that limit, or lower ONYXWEB_SERVER_CONCURRENCY."
+            out = f"raise {self._limit}, or lower ONYXWEB_SERVER_CONCURRENCY."
+        fault = self._fault.format(allowed=allowed, needed=needed)
         super().__init__(
-            f"the egress proxy's {places} places need {needed} open files, and this process "
-            f"may open {allowed} (RLIMIT_NOFILE); {out}"
+            f"the egress proxy's {places} places need {needed} open files, and {fault}; {out}"
         )
+
+
+class RaiseRefused(OpenFileLimit):
+    """The system refused to raise the process's open-file limit to what the places need.
+
+    The refusal comes from a cap of the system's own, below the hard limit, that no call reads:
+    on macOS, ``kern.maxfilesperproc``. The error it raised is the ``__cause__``.
+    """
+
+    # The fault: the core asked for the raise, and the system said no
+    _fault: ClassVar[str] = (
+        "the system refused to raise this process's limit (RLIMIT_NOFILE) from {allowed} to "
+        "{needed}"
+    )
+    _limit: ClassVar[str] = "the system's cap on open files per process"  # the cap that said no
 
 
 # CoreConfig field -> (environment variable, smallest allowed value).
@@ -875,7 +894,9 @@ class ServerCore:
                 Its `evict_floor_s` is raised to `config.max_timeout_ms` when that is longer.
 
         Raises:
-            OpenFileLimit: If the process may open fewer files than the proxy's places need.
+            OpenFileLimit: If the process may open fewer files than the proxy's places need. It is
+                a `RaiseRefused` when the system refused to raise the limit, and that refusal
+                is its `__cause__`.
         """
         config = config or CoreConfig.from_env()
         if max_pages is not None:
@@ -913,12 +934,13 @@ class ServerCore:
             # Raise a soft limit below the need. "No limit" is -1 before Python 3.15 and the
             # largest number from then on, so it is asked for by name before either is compared.
             if soft != RLIM_INFINITY and soft < needed:
-                # Name what 1 tab needs when the hard limit, the most the process may reach,
-                # is below it. A refused raise fails at a cap of the system's own under the
-                # hard limit (on macOS, `kern.maxfilesperproc`), and no call reads that cap.
+                # Name what 1 tab needs when fewer tabs cannot help: at 1 tab, the floor, or
+                # under a hard limit below it. A refused raise fails at a cap of the system's own
+                # under the hard limit (on macOS, `kern.maxfilesperproc`), and no call reads it.
                 one_tab = max(MAX_CONNECTIONS, PLACES_PER_TAB) if per_tab else places
                 least = one_tab * SOCKETS_PER_PLACE + WAITING_PER_TAB + SPARE_FILES
-                alone = least if hard != RLIM_INFINITY and hard < least else None
+                floor = config.concurrency == 1 or (hard != RLIM_INFINITY and hard < least)
+                alone = least if floor else None
                 # Refuse to start under a hard limit below the need
                 if hard != RLIM_INFINITY and hard < needed:
                     raise OpenFileLimit(places, needed, hard, alone=alone, per_tab=per_tab)
@@ -926,7 +948,7 @@ class ServerCore:
                 try:
                     setrlimit(RLIMIT_NOFILE, (needed, hard))
                 except (OSError, ValueError) as err:
-                    raise OpenFileLimit(places, needed, soft, alone=alone, per_tab=per_tab) from err
+                    raise RaiseRefused(places, needed, soft, alone=alone, per_tab=per_tab) from err
                 log.info(
                     f"raised the open-file limit from {soft} to {needed} for {places} egress places"
                 )
