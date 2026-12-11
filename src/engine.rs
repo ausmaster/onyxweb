@@ -5,6 +5,7 @@
 //! capture, reset on error. Pool pages keep their base config + console
 //! listeners across fetches.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use chromiumoxide::Page;
@@ -1005,6 +1006,11 @@ const RESET_TIMEOUT: Duration = Duration::from_millis(250);
 /// cost a whole second of the caller's budget before recovery starts.
 const BLANK_GRACE: Duration = Duration::from_millis(250);
 
+/// How many blank hops found the tab holding a navigation an earlier fetch left open, since the
+/// process started. Each one is a fault, because a tab is to go back to the pool settled. A test
+/// reads it before and after a fetch.
+pub static CLEARED_NAVIGATIONS: AtomicU64 = AtomicU64::new(0);
+
 /// Take the tab off whatever document it is on, and wait for the blank page to commit.
 ///
 /// `about:blank` is normally reached with `Page.navigate`, and chromiumoxide runs one navigation
@@ -1022,6 +1028,7 @@ async fn leave_for_blank(page: &Page, grace: Duration) -> Result<()> {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(e)) => Err(OnyxError::from(e)),
         Err(_) => {
+            CLEARED_NAVIGATIONS.fetch_add(1, Ordering::Relaxed);
             log::debug!(
                 target: "onyxweb::engine",
                 "blank hop queued behind an abandoned navigation; clearing it"

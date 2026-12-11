@@ -8,24 +8,36 @@ the same fetch on a fresh client: the requests the server saw, the beacons that
 loaded, status, final URL, redirects, HTML, console and in-page state. Every row
 also runs with the earlier fetch timing out, where the setting applies before
 navigation, and checks the earlier fetch really differed from the fresh one.
+
+Such a row also runs with the earlier fetch cancelled by its caller while its
+request is at the server, on both engines, on a tab that has fetched before; the
+plain row also runs on a fresh tab. A tab goes back to the pool settled,
+whatever ended its fetch, so the control fetch never has to clear a navigation an
+earlier fetch left open: `_cleared_navigations` counts each one it clears.
 """
 
 from __future__ import annotations
 
-from asyncio import run
+from asyncio import CancelledError, create_task, run, to_thread
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass, field
 from json import dumps
 from random import Random
-from threading import Lock
+from threading import Event, Lock
 from time import sleep
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
-from onyxweb import AsyncClient, Click, Client, OnyxwebError
+from onyxweb import AsyncClient, Click, Client, OnyxwebError, RenderResult, _onyxweb
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+cleared_navigations = _onyxweb._cleared_navigations  # noqa: SLF001  # the extension's test seam
 
 _LEAK_PAGE = (
     "<html><body><p id='state'>fresh</p>"
@@ -41,9 +53,22 @@ _READ = (
     " visits: window.__visits || 0, leak: window.__leak || null})"
 )
 _MUTATE = "document.getElementById('state').textContent = 'MUTATED'; window.__leak = 'pls'"
+# `load` waits for the image, so a fetch at `domcontentloaded` leaves its navigation open.
+_HELD_PAGE = "<html><body><p>held</p><img src='/held.png'></body></html>"
+# The same, and 50 ms after `DOMContentLoaded` the page's main thread is busy for 3 s.
+_BUSY_PAGE = (
+    "<html><body><p>busy</p><img src='/held.png'><script>"
+    "addEventListener('DOMContentLoaded', () => setTimeout(() => {"
+    " const end = Date.now() + 3000; while (Date.now() < end) {} }, 50))</script></body></html>"
+)
 TIMEOUT_MS = 400  # earlier fetch's budget when it must time out
 SLOW_S = 1.0  # the slow page, past TIMEOUT_MS plus the tab reset
-_IGNORED = ("/slow",)  # a timed-out request may finish during a later fetch
+HELD_S = 1.5  # how long the held image takes, past the control fetch
+CUT_WAIT_S = 5.0  # longest a cancelled fetch may take to reach the server
+# A timed-out or cancelled request may finish during a later fetch.
+_IGNORED = ("/slow", "/stall", "/held.png")
+Engine = Literal["shell", "full"]
+ENGINES: tuple[Engine, ...] = ("shell", "full")
 
 
 @dataclass
@@ -61,10 +86,27 @@ def gauge() -> Gauge:
 
 
 @pytest.fixture(scope="module")
-def server(gauge: Gauge) -> Iterator[HTTPServer]:
+def stalled() -> Event:
+    """Set when a request for ``/stall`` reaches the server."""
+    return Event()
+
+
+@pytest.fixture(scope="module")
+def server(gauge: Gauge, stalled: Event) -> Iterator[HTTPServer]:
+    """Serve every page this file fetches, on threads, so a slow page holds up no other."""
+
     def slow(_request: Request) -> Response:
         sleep(SLOW_S)
         return Response("<html><body>late</body></html>", content_type="text/html")
+
+    def stall(_request: Request) -> Response:
+        stalled.set()
+        sleep(SLOW_S)
+        return Response("<html><body>late</body></html>", content_type="text/html")
+
+    def held(_request: Request) -> Response:
+        sleep(HELD_S)
+        return Response(b"", content_type="image/png")
 
     def who(request: Request) -> Response:
         with gauge.lock:
@@ -90,17 +132,21 @@ def server(gauge: Gauge) -> Iterator[HTTPServer]:
             Response(status=302, headers={"Location": "/leak"})
         )
         s.expect_request("/slow").respond_with_handler(slow)
+        s.expect_request("/stall").respond_with_handler(stall)
+        s.expect_request("/held").respond_with_data(_HELD_PAGE, content_type="text/html")
+        s.expect_request("/busy").respond_with_data(_BUSY_PAGE, content_type="text/html")
+        s.expect_request("/held.png").respond_with_handler(held)
         s.expect_request("/who").respond_with_handler(who)
         yield s
 
 
 def _observe(
-    client: Client, server: HTTPServer, url: str, **kwargs: Any
+    fetch: Callable[..., RenderResult], server: HTTPServer, url: str, **kwargs: Any
 ) -> dict[str, object]:
     """Fetch and record everything a leftover setting could change."""
     seen = len(server.log)
     scripts = [*kwargs.pop("post_load_scripts", []), _READ]
-    r = client.fetch(url, post_load_scripts=scripts, **kwargs)
+    r = fetch(url, post_load_scripts=scripts, **kwargs)
     requests = [req for req, _ in server.log[seen:] if req.path not in _IGNORED]
     return {
         "requests": [
@@ -131,10 +177,13 @@ class Leak:
     client: dict[str, Any] = field(default_factory=dict)
     path: str = "/leak"  # where the earlier fetches go
     then: str = ""  # appended to the control fetch's URL
-    times_out: bool = True  # also run with each earlier fetch timing out
+    times_out: bool = True  # also run with each earlier fetch timing out, and cancelled
+    engines: tuple[Engine, ...] = ("shell",)  # where the completing and timing-out runs go
 
 
 LEAKS: dict[str, Leak] = {
+    # No setting: only the navigation the earlier fetch left can reach the control.
+    "another_page": Leak(({},), path="/elsewhere"),
     "extra_headers": Leak(({"extra_headers": {"X-Leak": "call"}},)),
     "header_over_the_clients": Leak(
         ({"extra_headers": {"X-Leak": "call"}},), client={"extra_headers": {"X-Leak": "client"}}
@@ -167,6 +216,13 @@ LEAKS: dict[str, Leak] = {
     "same_page_then_hash_only": Leak(
         ({"post_load_scripts": [_MUTATE]},), then="#after", times_out=False
     ),
+    # A fetch that returns before `load` leaves its navigation open in the tab.
+    "left_open_at_domcontentloaded": Leak(
+        ({"wait_until": "domcontentloaded"},), path="/held", times_out=False, engines=ENGINES
+    ),
+    "busy_after_domcontentloaded": Leak(
+        ({"wait_until": "domcontentloaded"},), path="/busy", times_out=False, engines=ENGINES
+    ),
 }
 _SOAK_PICKS = [
     kwargs
@@ -177,9 +233,19 @@ _SOAK_PICKS = [
 LEAKS["mixed_soak"] = Leak(tuple(Random(1234).choices(_SOAK_PICKS, k=30)), times_out=False)
 
 LEAK_CASES = [
-    (name, earlier)
-    for name, row in LEAKS.items()
-    for earlier in (("completes", "times_out") if row.times_out else ("completes",))
+    *(
+        (name, earlier, engine)
+        for name, row in LEAKS.items()
+        for earlier in (("completes", "times_out") if row.times_out else ("completes",))
+        for engine in row.engines
+    ),
+    *(
+        (name, "cancelled", engine)
+        for name, row in LEAKS.items()
+        if row.times_out
+        for engine in ENGINES
+    ),
+    *(("another_page", "cancelled_on_a_fresh_tab", engine) for engine in ENGINES),
 ]
 
 
@@ -189,18 +255,61 @@ def fresh() -> dict[str, dict[str, object]]:
     return {}
 
 
-@pytest.mark.parametrize(("name", "earlier"), LEAK_CASES)
-def test_fetch_after_earlier_fetches_matches_a_fresh_client(
-    server: HTTPServer, fresh: dict[str, dict[str, object]], name: str, earlier: str
+async def _cut(client: AsyncClient, stalled: Event, url: str, kwargs: dict[str, Any]) -> None:
+    """Fetch `url`, and cancel the fetch once its request is at the server: mid-navigation."""
+    stalled.clear()
+    fetching = create_task(client.fetch(url, **kwargs))
+    assert await to_thread(stalled.wait, CUT_WAIT_S), "the cut fetch never reached the server"
+    fetching.cancel()
+    with suppress(CancelledError):
+        await fetching
+    assert fetching.cancelled(), "the fetch ended before its cut, so this proves nothing"
+
+
+def _after_cuts(
+    server: HTTPServer, stalled: Event, row: Leak, engine: Engine, *, used: bool
+) -> tuple[dict[str, object], int]:
+    """Cut each earlier fetch, then observe the control fetch and count what it cleared."""
+    client = AsyncClient(concurrency=1, engine=engine, **row.client)
+    try:
+        if used:
+            run(client.fetch(server.url_for("/elsewhere")))
+        for turn, kwargs in enumerate(row.earlier):
+            run(_cut(client, stalled, server.url_for("/stall") + f"?turn={turn}", kwargs))
+        cleared = cleared_navigations()
+        observed = _observe(
+            lambda url, **kwargs: run(client.fetch(url, **kwargs)),
+            server,
+            server.url_for("/leak") + row.then,
+        )
+        return observed, cleared_navigations() - cleared
+    finally:
+        run(client.aclose())
+
+
+@pytest.mark.parametrize(("name", "earlier", "engine"), LEAK_CASES)
+def test_fetch_after_earlier_fetches_matches_a_fresh_client(  # noqa: PLR0913  # 3 fixtures, 3 parameters
+    server: HTTPServer,
+    stalled: Event,
+    fresh: dict[str, dict[str, object]],
+    *,
+    name: str,
+    earlier: str,
+    engine: Engine,
 ) -> None:
+    """The control fetch after the row's earlier fetches is the same fetch on a fresh client."""
     row = LEAKS[name]
     control = server.url_for("/leak") + row.then
-    key = dumps([row.client, control], sort_keys=True)
+    key = dumps([row.client, control, engine], sort_keys=True)
     if key not in fresh:
-        with Client(concurrency=1, **row.client) as new:
-            fresh[key] = _observe(new, server, control)
+        with Client(concurrency=1, engine=engine, **row.client) as new:
+            fresh[key] = _observe(new.fetch, server, control)
     expected = fresh[key]
-    with Client(concurrency=1, **row.client) as client:
+    if earlier.startswith("cancelled"):
+        used = earlier == "cancelled"
+        assert _after_cuts(server, stalled, row, engine, used=used) == (expected, 0)
+        return
+    with Client(concurrency=1, engine=engine, **row.client) as client:
         for turn, kwargs in enumerate(row.earlier):
             if earlier == "times_out":
                 # A distinct URL each turn: Chrome's cache holds a repeat until the first ends.
@@ -208,9 +317,11 @@ def test_fetch_after_earlier_fetches_matches_a_fresh_client(
                 with pytest.raises(TimeoutError):
                     client.fetch(slow, timeout_ms=TIMEOUT_MS, **kwargs)
             else:
-                seen = _observe(client, server, server.url_for(row.path), **kwargs)
+                seen = _observe(client.fetch, server, server.url_for(row.path), **kwargs)
                 assert seen != expected, "the earlier fetch showed nothing of its setting"
-        assert _observe(client, server, control) == expected
+        cleared = cleared_navigations()
+        observed = _observe(client.fetch, server, control)
+        assert (observed, cleared_navigations() - cleared) == (expected, 0)
 
 
 # `localStorage` belongs to one tab's browser context and survives a fetch, so a page that reads
