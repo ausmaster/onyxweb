@@ -207,6 +207,7 @@ pub async fn capture_page(
     let hash_navigation = per_call.hash_navigation.unwrap_or(base.hash_navigation);
 
     let page = guard.page();
+    let unsettled = guard.unsettled();
 
     // Per-call init scripts — register BEFORE the timeout-wrapped main work
     // so we hold their identifiers in outer scope for cleanup. ``page.execute``
@@ -924,6 +925,7 @@ pub async fn capture_page(
             guard.mark_poisoned();
         }
     }
+    unsettled.settled();
 
     let mut result = fut_result.map_err(|_| {
         if reached_lifecycle.load(std::sync::atomic::Ordering::Relaxed) {

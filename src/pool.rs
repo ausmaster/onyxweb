@@ -32,7 +32,7 @@ use chromiumoxide::cdp::browser_protocol::target::{
 use chromiumoxide::{Browser, Page};
 use futures::StreamExt;
 use parking_lot::{Mutex, RwLock};
-use tokio::sync::{OwnedSemaphorePermit, RwLock as BrowserLock, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, RwLock as BrowserLock, Semaphore, oneshot};
 
 use crate::config::{CaptureConsoleLevel, ClientConfigRs, UserAgentMetadataRs};
 use crate::error::{OnyxError, Result};
@@ -347,38 +347,13 @@ impl PagePool {
             .lock()
             .pop()
             .expect("semaphore permitted but pool is empty");
-        // Drops back as an empty slot unless disarmed: an error or a cancelled future must not
-        // leave a permit without a tab.
-        let mut lost = LostSlot(Some(self));
         let generation = self.generation.load(Ordering::Acquire);
-        let pooled = match slot {
-            Some(p) if !p.poisoned.load(Ordering::Acquire) && p.generation == generation => p,
-            stale => {
-                log::debug!(target: "onyxweb::pool", "recreating pooled tab (missing, poisoned or stale config)");
-                // Two reasons to replace a tab, and they differ. A poisoned page is a wedged
-                // renderer: the tab's browser context is still good, and its storage is what a
-                // session's state lives in, so the new page goes into the same one. A stale config
-                // may have changed what the context is made of — the proxy is per-context — so that
-                // context is disposed with it.
-                let mut keep = None;
-                if let Some(p) = stale {
-                    let _ = tokio::time::timeout(Duration::from_secs(5), p.page.close()).await;
-                    if p.generation == generation {
-                        keep = Some(p.browser_context_id);
-                    } else {
-                        let _ = self
-                            .browser
-                            .read()
-                            .await
-                            .dispose_browser_context(p.browser_context_id)
-                            .await;
-                    }
-                }
-                let base = self.config.read().clone();
-                create_pooled_page(&self.browser, &base, generation, keep).await?
+        let (pooled, permit) = match slot {
+            Some(p) if !p.poisoned.load(Ordering::Acquire) && p.generation == generation => {
+                (p, permit)
             }
+            stale => self.recreate(stale, generation, permit).await?,
         };
-        lost.0 = None;
         pooled.start_fetch();
         log::trace!(
             target: "onyxweb::pool",
@@ -391,6 +366,66 @@ impl PagePool {
             pool: self.clone(),
             _permit: permit,
         })
+    }
+
+    /// Makes a slot's tab again in a task of its own, which holds the slot and its permit until
+    /// a caller has the tab. A caller cut while the browser makes the tab would drop it with
+    /// nothing left to close it. The task puts a tab no caller took back in the pool.
+    async fn recreate(
+        self: &Arc<Self>,
+        stale: Option<PooledPage>,
+        generation: u64,
+        permit: OwnedSemaphorePermit,
+    ) -> Result<(PooledPage, OwnedSemaphorePermit)> {
+        let (made, taken) = oneshot::channel();
+        let pool = self.clone();
+        tokio::spawn(async move {
+            // Drops back as an empty slot unless disarmed, so a failure leaves no permit
+            // without a tab. It drops before the permit, so no caller meets an empty pool.
+            let mut lost = LostSlot(Some(&pool));
+            match pool.remake(stale, generation).await {
+                Ok(p) => {
+                    lost.0 = None;
+                    if let Err(Ok((p, _permit))) = made.send(Ok((p, permit))) {
+                        pool.return_page(p);
+                    }
+                }
+                Err(e) => {
+                    drop(lost);
+                    drop(permit);
+                    let _ = made.send(Err(e));
+                }
+            }
+        });
+        taken
+            .await
+            .map_err(|e| OnyxError::Internal(format!("tab recreate: {e}")))?
+    }
+
+    /// Close a slot's old tab, if it has one, and make the one that replaces it.
+    async fn remake(&self, stale: Option<PooledPage>, generation: u64) -> Result<PooledPage> {
+        log::debug!(target: "onyxweb::pool", "recreating pooled tab (missing, poisoned or stale config)");
+        // Two reasons to replace a tab, and they differ. A poisoned page is a wedged
+        // renderer: the tab's browser context is still good, and its storage is what a
+        // session's state lives in, so the new page goes into the same one. A stale config
+        // may have changed what the context is made of — the proxy is per-context — so that
+        // context is disposed with it.
+        let mut keep = None;
+        if let Some(p) = stale {
+            let _ = tokio::time::timeout(CLOSE_WAIT, p.page.close()).await;
+            if p.generation == generation {
+                keep = Some(p.browser_context_id);
+            } else {
+                let _ = self
+                    .browser
+                    .read()
+                    .await
+                    .dispose_browser_context(p.browser_context_id)
+                    .await;
+            }
+        }
+        let base = self.config.read().clone();
+        create_pooled_page(&self.browser, &base, generation, keep).await
     }
 
     fn return_page(&self, p: PooledPage) {
@@ -412,6 +447,34 @@ impl PagePool {
                 .await
                 .dispose_browser_context(p.browser_context_id)
                 .await;
+        }
+    }
+}
+
+/// Longest a tab's close is waited for. A healthy close takes milliseconds; a tab that does
+/// not answer is left to the browser's own shutdown.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// Held by a fetch while it changes its tab. A fetch cut by its caller drops it before
+/// `settled`, as does an error before the fetch's undo. It then marks the tab for replacement
+/// and closes it at once. Nothing the fetch set reaches a later fetch, or keeps running.
+pub struct Unsettled<'a>(Option<&'a PageGuard>);
+
+impl Unsettled<'_> {
+    /// The fetch undid what it set, so the tab goes back as it is.
+    pub fn settled(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Unsettled<'_> {
+    fn drop(&mut self) {
+        if let Some(guard) = self.0 {
+            guard.mark_poisoned();
+            let page = guard.page().clone();
+            crate::runtime::shared().spawn(async move {
+                let _ = tokio::time::timeout(CLOSE_WAIT, page.close()).await;
+            });
         }
     }
 }
@@ -444,6 +507,11 @@ impl PageGuard {
     /// a failure's `nav_error` would be read again as the next fetch's own.
     pub fn start_fetch(&self) {
         self.page.as_ref().expect("guard drained").start_fetch();
+    }
+
+    /// Start changing this tab: until `settled` is called, the tab is replaced, not reused.
+    pub fn unsettled(&self) -> Unsettled<'_> {
+        Unsettled(Some(self))
     }
 
     /// Flag this tab as unusable so `acquire()` recreates it before reuse.

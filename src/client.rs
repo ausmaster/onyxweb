@@ -516,9 +516,11 @@ async fn do_fetch_inner(
 /// flight it is rarely the same one twice. A session is how a caller makes it the same one. When
 /// it ends, the tab goes back as any fetch returns it, its context intact.
 ///
-/// A fetch that fails does not cost the session its tab: the tab is reset to a blank page with
-/// its context intact, so the next fetch still meets what the session's pages stored. Only a tab
-/// the engine could not reset is replaced, and that is the one case where what it held is gone.
+/// A fetch that fails does not cost the session its tab. The tab is reset to a blank page with
+/// its context intact, so the next fetch still meets what the session's pages stored. A tab the
+/// engine could not reset is replaced, as is one a cancelled fetch left. The pool makes it again
+/// in the same context. With every tab in use, another caller may take it first: the session
+/// then gets another tab, and what its pages stored is gone.
 #[pyclass]
 pub struct Session {
     inner: Arc<ClientState>,
@@ -537,8 +539,8 @@ impl Session {
     }
 }
 
-/// Fetch on a session's own tab. The tab is leased on first use and kept across failures: only a
-/// tab the engine could not reset is given up, because only then is what it held gone.
+/// Fetch on a session's own tab. The tab is leased on first use and kept across failures. Only
+/// a tab the engine could not reset, or one a cancelled fetch left, is given up.
 async fn do_session_fetch_inner(
     state: Arc<ClientState>,
     held: Arc<tokio::sync::Mutex<Option<PageGuard>>>,
@@ -549,37 +551,30 @@ async fn do_session_fetch_inner(
     state
         .guarded(async {
             let mut slot = held.lock().await;
+            // A tab the engine could not reset, or one a cut fetch left, is given up here. The
+            // pool makes it again in the same browser context.
+            if slot.as_ref().is_some_and(PageGuard::is_poisoned) {
+                *slot = None;
+            }
             if slot.is_none() {
                 *slot = Some(state.pool.acquire(state.queue_wait()).await?);
             }
             let base_cfg = state.config.read().clone();
-            let captured = {
-                let guard = slot.as_ref().expect("a tab was leased just above");
-                // The tab is held across fetches, so the per-fetch staging the pool would clear
-                // when handing a tab out is cleared here, or the last fetch's `nav_error` would be
-                // read again as this fetch's own.
-                guard.start_fetch();
-                capture_page(
-                    guard,
-                    &url,
-                    &base_cfg,
-                    &fetch_cfg,
-                    &shot_cfg,
-                    CaptureMode::Html,
-                )
-                .await
-            };
-            if captured.is_err() {
-                // A failure the page survived leaves the tab on about:blank with its browser
-                // context intact, so the session keeps it: what its pages stored is still there
-                // for the next fetch. Only a tab the engine could not reset is given up, and the
-                // pool recreates it before the next fetch.
-                let gone = slot.as_ref().is_some_and(|guard| guard.is_poisoned());
-                if gone {
-                    *slot = None;
-                }
-            }
-            Ok(captured?.into())
+            let guard = slot.as_ref().expect("a tab was leased just above");
+            // The tab is held across fetches, so the per-fetch staging the pool would clear
+            // when handing a tab out is cleared here, or the last fetch's `nav_error` would be
+            // read again as this fetch's own.
+            guard.start_fetch();
+            let captured = capture_page(
+                guard,
+                &url,
+                &base_cfg,
+                &fetch_cfg,
+                &shot_cfg,
+                CaptureMode::Html,
+            )
+            .await?;
+            Ok(captured.into())
         })
         .await
 }

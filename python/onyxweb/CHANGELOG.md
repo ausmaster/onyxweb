@@ -3,6 +3,25 @@
 All notable changes to onyxweb. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Releases before this file are listed under [GitHub tags](https://github.com/ausmaster/onyxweb/tags).
 
+## [Unreleased]
+
+### Security
+- A fetch cancelled by its caller no longer hands its settings to the tab's next fetch. An
+  `AsyncClient` call cut mid-way, by `task.cancel()`, `asyncio.timeout` or an MCP client's
+  cancel, skipped the undo that runs when a fetch ends. Its `extra_headers`, `scripts` and
+  `block_urls` stayed on the tab, and the next fetch there sent those headers to its own origin.
+  The cut page also kept loading, and asked for what it named with those headers. Every release
+  from 0.2.0 holds this; a sync call cannot be cut, and a `batch` runs each fetch to its end.
+- A fetch that ends before its undo now closes its tab at once, and the pool makes it again in
+  the same browser context on its next use. A session keeps what its pages stored when a tab is
+  free. With every tab in use, another caller may take the remade tab, and the session's pages
+  are gone. An error raised before a fetch's own timeout takes the same path.
+
+### Fixed
+- A fetch cut while the pool remade its tab no longer leaves a browser tab open for the life of
+  the client. A config change, or a tab marked for replacement, remakes the tab on its next fetch.
+  That work now runs on its own, and a tab no caller took goes back to the pool.
+
 ## [0.3.2] - 2026-11-24
 
 ### Added
