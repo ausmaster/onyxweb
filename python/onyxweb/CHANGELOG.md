@@ -6,12 +6,16 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 ## [Unreleased]
 
 ### Fixed
-- A session whose tab must be replaced, after a cut fetch or a failed reset, makes it again in
-  its own context, so no other caller's page meets what the session's pages stored.
+- A session's tab replaced after a cut, a failed undo or reset is made again in its own
+  context, which no other caller meets.
+- A session still loses its context when that remake fails, and at its 1st remake after a
+  config change.
 - An `AsyncClient` fetch cut by its caller no longer hands its `extra_headers`, `scripts` or
   `block_urls` to the tab's next fetch, as 0.2.0 to 0.3.2 did.
 - A fetch whose undo of its own settings fails now has its tab replaced, so the next fetch
   meets none of those settings.
+- A fetch whose undo fails returns without its other undos and its tab reset, which ran on a
+  tab already due for replacement.
 - A fetch cut while the pool makes its tab again no longer leaves a browser tab open, or the
   pool a tab short.
 

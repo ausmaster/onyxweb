@@ -22,7 +22,7 @@ leaves no tab. The cut page sends no
 request once it is cut. A fetch cut while its tab is being made leaves no tab: the
 pool holds the page targets a fresh client holds, counted on Chrome's DevTools port. A fetch
 cut once its remade tab is sent to it gives the pool back its slot and its permit. A fetch
-whose undo fails has its tab replaced, so the next fetch meets none of its settings.
+whose undo or reset fails has its tab replaced, so the next fetch meets none of its settings.
 """
 
 from __future__ import annotations
@@ -225,6 +225,7 @@ class Leak:
     earlier: tuple[dict[str, Any], ...]  # fetch kwargs of each earlier fetch
     client: dict[str, Any] = field(default_factory=dict)
     path: str = "/leak"  # where the earlier fetches go
+    slow: str = "/slow"  # where each earlier fetch goes when it must time out
     then: str = ""  # appended to the control fetch's URL
     times_out: bool = True  # also run with each earlier fetch timing out, and cancelled
     engines: tuple[Engine, ...] = ("shell",)  # where the completing and timing-out runs go
@@ -262,6 +263,9 @@ LEAKS: dict[str, Leak] = {
     "extra_headers_whose_undo_fails": Leak(
         ({"extra_headers": {"X-Leak": "call"}},), times_out=False, engines=ENGINES, fails_undo=True
     ),
+    # Its main thread is busy once `DOMContentLoaded` fires, so after its timeout the tab does
+    # not reset, and only replacing the tab hands the control a settled one.
+    "page_that_will_not_reset": Leak(({},), slow="/busy", times_out=False, engines=()),
     "action_error": Leak(({"actions": [Click(selector="#missing_LEAK")]},), times_out=False),
     "post_load_script_mutation": Leak(({"post_load_scripts": [_MUTATE]},), times_out=False),
     "prior_page_timers": Leak(({},), path="/timer", times_out=False),
@@ -281,7 +285,11 @@ LEAKS: dict[str, Leak] = {
 _SOAK_PICKS = [
     kwargs
     for row in LEAKS.values()
-    if not row.client and row.path == "/leak" and not row.then and not row.fails_undo
+    if not row.client
+    and row.path == "/leak"
+    and row.slow == "/slow"
+    and not row.then
+    and not row.fails_undo
     for kwargs in row.earlier
 ]
 LEAKS["mixed_soak"] = Leak(tuple(Random(1234).choices(_SOAK_PICKS, k=30)), times_out=False)
@@ -328,6 +336,7 @@ LEAK_CASES = [
         for engine in ENGINES
     ),
     *(("another_page", "cancelled_on_a_fresh_tab", engine) for engine in ENGINES),
+    *(("page_that_will_not_reset", "times_out", engine) for engine in ENGINES),
 ]
 
 
@@ -406,7 +415,7 @@ def test_fetch_after_earlier_fetches_matches_a_fresh_client(  # noqa: PLR0913  #
         for turn, kwargs in enumerate(row.earlier):
             if earlier == "times_out":
                 # A distinct URL each turn: Chrome's cache holds a repeat until the first ends.
-                slow = server.url_for("/slow") + f"?turn={turn}"
+                slow = server.url_for(row.slow) + f"?turn={turn}"
                 with pytest.raises(TimeoutError):
                     client.fetch(slow, timeout_ms=TIMEOUT_MS, **kwargs)
             else:
@@ -445,7 +454,7 @@ def test_session_cut(server: HTTPServer, stalled: Event, engine: Engine) -> None
     assert run(scenario()) == ("from-this-tab", None)
 
 
-async def _contexts_after_a_cut(
+async def _contexts_after_cut(
     server: HTTPServer, stalled: Event, engine: Engine
 ) -> tuple[bool, dict[str, str | None]]:
     """Cut a session's fetch while every tab is in use and another caller waits for one.
@@ -480,10 +489,10 @@ def test_session_context(
     """A session's fetch cut while every tab is in use leaves the session its own context.
 
     Another caller waits for a tab when the cut lands, and its page reads none of what the
-    session's pages stored. New test: the row above has a tab free, so no caller can take the
-    session's tab before the session fetches again.
+    session's pages stored. No existing test fits: `test_session_cut` has a tab free, so no
+    caller can take the session's tab before the session fetches again.
     """
-    busy, read = run(_contexts_after_a_cut(server, stalled, engine))
+    busy, read = run(_contexts_after_cut(server, stalled, engine))
     assert (busy, read[whose]) == (True, reads)
 
 
@@ -582,8 +591,8 @@ def test_cut_session_remake(server: HTTPServer, stalled: Event, engine: Engine) 
     """A session's fetch cut while the session makes its tab again leaves no tab behind.
 
     Each turn cuts a session fetch mid-navigation, so its tab is to be made again, then cuts the
-    session's next fetch once the tab it is making is listed. No existing test fits: the row
-    above has the pool make a tab, and a session makes its own, in place.
+    session's next fetch once the tab it is making is listed. No existing test fits:
+    `test_cut_remake` has the pool make a tab, and a session makes its own, in place.
     """
     port = _free_port()
 

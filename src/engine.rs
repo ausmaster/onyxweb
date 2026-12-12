@@ -876,25 +876,28 @@ pub async fn capture_page(
 
     // Per-call init script cleanup — runs unconditionally so we never leak
     // scripts to the next fetch on this pooled tab. An error here is not raised, since it would
-    // mask the original cause. Any undo that fails has the tab replaced.
+    // mask the original cause. Any undo that fails has the tab replaced, so it ends the undo:
+    // each later call would wait on a tab already due for replacement.
     let mut undone = true;
     for id in &script_ids {
-        undone &= page
-            .execute(RemoveScriptToEvaluateOnNewDocumentParams::new(id.clone()))
-            .await
-            .is_ok();
+        undone = undone
+            && page
+                .execute(RemoveScriptToEvaluateOnNewDocumentParams::new(id.clone()))
+                .await
+                .is_ok();
     }
 
     // Per-call URL-block cleanup — restore the Client-level baseline so the
     // per-call additions don't leak to the next fetch. Sending an empty
     // pattern list clears all blocks if the base list is itself empty.
     if !per_call.block_urls.is_empty() {
-        undone &= page
-            .execute(SetBlockedUrLsParams {
-                url_patterns: Some(block_patterns(&base.network.block_urls)),
-            })
-            .await
-            .is_ok();
+        undone = undone
+            && page
+                .execute(SetBlockedUrLsParams {
+                    url_patterns: Some(block_patterns(&base.network.block_urls)),
+                })
+                .await
+                .is_ok();
     }
 
     // Per-call extra-headers cleanup — restore the Client-level baseline so
@@ -912,7 +915,8 @@ pub async fn capture_page(
         let skipped = crate::seams::undo_fails();
         #[cfg(not(feature = "test-seams"))]
         let skipped = false;
-        undone &= !skipped
+        undone = undone
+            && !skipped
             && page
                 .execute(SetExtraHttpHeadersParams::new(headers))
                 .await
@@ -924,16 +928,17 @@ pub async fn capture_page(
     // authenticated proxy, where we never enabled our own Fetch (chromiumoxide
     // owns it) — disabling would break auth on the next fetch.
     if per_call.block_navigation && !guard.auth_fetch_active() {
-        undone &= page.execute(FetchDisableParams::default()).await.is_ok();
+        undone = undone && page.execute(FetchDisableParams::default()).await.is_ok();
     }
 
     // On error, reset the page so the next URL on this tab isn't poisoned by
     // a half-loaded predecessor. A reset that fails means the tab itself is wedged (a stuck
     // navigation, or a target that died).
-    let reset = !matches!(&fut_result, Err(_) | Ok(Err(_)))
-        || leave_for_blank(page, RESET_TIMEOUT).await.is_ok();
+    let settled = undone
+        && (!matches!(&fut_result, Err(_) | Ok(Err(_)))
+            || leave_for_blank(page, RESET_TIMEOUT).await.is_ok());
     // A tab whose undo or reset failed stays unsettled, so its guard has it replaced.
-    if undone && reset {
+    if settled {
         unsettled.settled();
     }
 
