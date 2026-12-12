@@ -16,7 +16,9 @@ whatever ended its fetch, so the control fetch never has to clear a navigation a
 earlier fetch left open: `_cleared_navigations` counts each one it clears.
 
 A cut leaves nothing else either. A session's next fetch carries none of the cut
-fetch's settings, and keeps what the session's pages stored. The cut page sends no
+fetch's settings, and keeps what the session's pages stored, even with every tab in use,
+and no other caller meets it. A session's fetch cut while the session makes its tab again
+leaves no tab. The cut page sends no
 request once it is cut. A fetch cut while its tab is being made leaves no tab: the
 pool holds the page targets a fresh client holds, counted on Chrome's DevTools port. A fetch
 cut once its remade tab is sent to it gives the pool back its slot and its permit. A fetch
@@ -178,6 +180,9 @@ def server(gauge: Gauge, stalled: Event, beaconed: Event) -> Iterator[HTTPServer
         s.expect_request("/beacon/cut.png").respond_with_handler(asked)
         s.expect_request("/mark").respond_with_data(_SESSION_MARK, content_type="text/html")
         s.expect_request("/read").respond_with_data(_SESSION_READ, content_type="text/html")
+        s.expect_request("/read_held").respond_with_data(
+            _SESSION_READ_HELD, content_type="text/html"
+        )
         yield s
 
 
@@ -419,6 +424,48 @@ def test_session_cut(server: HTTPServer, stalled: Event, engine: Engine) -> None
     assert run(scenario()) == ("from-this-tab", None)
 
 
+async def _contexts_after_a_cut(
+    server: HTTPServer, stalled: Event, engine: Engine
+) -> tuple[bool, dict[str, str | None]]:
+    """Cut a session's fetch while every tab is in use and another caller waits for one.
+
+    Returns whether every tab was in use at the cut, and what each caller's page then read.
+    """
+    async with (
+        timeout(SCENARIO_S),
+        AsyncClient(concurrency=2, engine=engine) as client,
+        client.session() as session,
+    ):
+        await session.fetch(server.url_for("/mark"))
+        stalled.clear()
+        holding = create_task(client.fetch(server.url_for("/stall") + "?turn=hold"))
+        assert await to_thread(stalled.wait, CUT_WAIT_S), "the other tab was never taken"
+        waiting = create_task(client.fetch(server.url_for("/read_held")))
+        await _cut(session.fetch, stalled, server.url_for("/stall") + "?turn=cut", {})
+        busy = not holding.done()
+        mine = await session.fetch(server.url_for("/read"))
+        theirs = await waiting
+        await holding
+        return busy, {"session": mine.title, "other_caller": theirs.title}
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    ("whose", "reads"), [("session", "from-this-tab"), ("other_caller", "none")]
+)
+def test_session_context(
+    server: HTTPServer, stalled: Event, engine: Engine, whose: str, reads: str
+) -> None:
+    """A session's fetch cut while every tab is in use leaves the session its own context.
+
+    Another caller waits for a tab when the cut lands, and its page reads none of what the
+    session's pages stored. New test: the row above has a tab free, so no caller can take the
+    session's tab before the session fetches again.
+    """
+    busy, read = run(_contexts_after_a_cut(server, stalled, engine))
+    assert (busy, read[whose]) == (True, reads)
+
+
 @pytest.mark.parametrize("engine", ENGINES)
 def test_cut_page(server: HTTPServer, stalled: Event, beaconed: Event, engine: Engine) -> None:
     """A page cut before its document lands never asks for what that document names.
@@ -509,6 +556,45 @@ def test_cut_remake(server: HTTPServer, engine: Engine) -> None:
     assert after == before
 
 
+@pytest.mark.parametrize("engine", ENGINES)
+def test_cut_session_remake(server: HTTPServer, stalled: Event, engine: Engine) -> None:
+    """A session's fetch cut while the session makes its tab again leaves no tab behind.
+
+    Each turn cuts a session fetch mid-navigation, so its tab is to be made again, then cuts the
+    session's next fetch once the tab it is making is listed. No existing test fits: the row
+    above has the pool make a tab, and a session makes its own, in place.
+    """
+    port = _free_port()
+
+    async def scenario() -> tuple[int, int, int]:
+        args = [f"remote-debugging-port={port}"]
+        async with (
+            timeout(SCENARIO_S),
+            AsyncClient(concurrency=1, engine=engine, chrome_args=args) as client,
+            client.session() as session,
+        ):
+            await session.fetch(server.url_for("/elsewhere"))
+            before = await _settled_targets(port)
+            landed = 0
+            for _ in range(CUTS):
+                await _cut(session.fetch, stalled, server.url_for("/stall"), {})
+                known = await to_thread(_page_targets, port)
+                fetching = create_task(session.fetch(server.url_for("/elsewhere")))
+                deadline = monotonic() + CUT_WAIT_S
+                while monotonic() < deadline and not (await to_thread(_page_targets, port)) - known:
+                    continue
+                fetching.cancel()
+                with suppress(CancelledError):
+                    await fetching
+                landed += fetching.cancelled()
+            await session.fetch(server.url_for("/elsewhere"))
+            return len(before), len(await _settled_targets(port)), landed
+
+    before, after, landed = run(scenario())
+    assert landed == CUTS, "a fetch ended before its cut, so it proves nothing"
+    assert after == before
+
+
 def _pool_balance(client: AsyncClient) -> tuple[int, int]:
     """Read the pool's slots and free permits: each equals its size while no fetch holds a tab."""
     return client._rust._pool_balance()  # noqa: SLF001  # the extension's test seam
@@ -558,6 +644,12 @@ _SESSION_READ = (
     "<html><body><script>"
     "document.title = localStorage.getItem('probe') || 'none'"
     "</script>read</body></html>"
+)
+# The same, held open by its image for `HELD_S`, so the tab it lands on stays taken meanwhile.
+_SESSION_READ_HELD = (
+    "<html><body><script>"
+    "document.title = localStorage.getItem('probe') || 'none'"
+    "</script>read<img src='/held.png'></body></html>"
 )
 
 

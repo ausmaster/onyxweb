@@ -538,12 +538,19 @@ impl PageGuard {
     }
 
     /// Whether this tab has been flagged unusable, so what it holds is about to be thrown away.
+    /// A guard whose remake panicked holds no tab, and counts as one to make again.
     pub fn is_poisoned(&self) -> bool {
         self.page
             .as_ref()
-            .expect("guard drained")
-            .poisoned
-            .load(Ordering::Acquire)
+            .is_none_or(|p| p.poisoned.load(Ordering::Acquire))
+    }
+
+    /// Make this guard's tab again, in its browser context, keeping the guard's slot and permit.
+    pub async fn remake(&mut self) -> Result<()> {
+        let generation = self.pool.generation.load(Ordering::Acquire);
+        let stale = self.page.take();
+        self.page = Some(self.pool.remake(stale, generation).await?);
+        Ok(())
     }
 
     /// True when chromiumoxide owns this tab's Fetch domain for proxy auth;

@@ -518,9 +518,8 @@ async fn do_fetch_inner(
 ///
 /// A fetch that fails does not cost the session its tab. The tab is reset to a blank page with
 /// its context intact, so the next fetch still meets what the session's pages stored. A tab the
-/// engine could not reset is replaced, as is one a cancelled fetch left. The pool makes it again
-/// in the same context. With every tab in use, another caller may take it first: the session
-/// then gets another tab, and what its pages stored is gone.
+/// engine could not reset is made again in the same context, as is one a cancelled fetch left.
+/// The session keeps its place in the pool meanwhile, so no other caller is handed that context.
 #[pyclass]
 pub struct Session {
     inner: Arc<ClientState>,
@@ -540,7 +539,7 @@ impl Session {
 }
 
 /// Fetch on a session's own tab. The tab is leased on first use and kept across failures. Only
-/// a tab the engine could not reset, or one a cancelled fetch left, is given up.
+/// a tab the engine could not reset, or one a cancelled fetch left, is made again, in place.
 async fn do_session_fetch_inner(
     state: Arc<ClientState>,
     held: Arc<tokio::sync::Mutex<Option<PageGuard>>>,
@@ -550,11 +549,22 @@ async fn do_session_fetch_inner(
     let shot_cfg = ScreenshotConfigRs::default();
     state
         .guarded(async {
-            let mut slot = held.lock().await;
-            // A tab the engine could not reset, or one a cut fetch left, is given up here. The
-            // pool makes it again in the same browser context.
+            let mut slot = held.clone().lock_owned().await;
+            // A tab the engine could not reset, or one a cut fetch left, is made again here. The
+            // session holds its slot meanwhile, so no other caller can take its context.
+            // A task holding the session's lock does it, so a cut here leaves no half-made slot.
             if slot.as_ref().is_some_and(PageGuard::is_poisoned) {
-                *slot = None;
+                let (back, remade) = tokio::spawn(async move {
+                    let remade = slot.as_mut().expect("checked just above").remake().await;
+                    if remade.is_err() {
+                        *slot = None;
+                    }
+                    (slot, remade)
+                })
+                .await
+                .map_err(|e| OnyxError::Internal(format!("session tab remake: {e}")))?;
+                slot = back;
+                remade?;
             }
             if slot.is_none() {
                 *slot = Some(state.pool.acquire(state.queue_wait()).await?);

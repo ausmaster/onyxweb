@@ -5,11 +5,9 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 
 ## [Unreleased]
 
-### Changed
-- A session whose fetch is cut gives its tab back to be made again, so a caller waiting for a
-  tab may meet what the session's pages stored.
-
 ### Fixed
+- A session whose tab must be replaced, after a cut fetch or a failed reset, makes it again in
+  its own context, so no other caller's page meets what the session's pages stored.
 - An `AsyncClient` fetch cut by its caller no longer hands its `extra_headers`, `scripts` or
   `block_urls` to the tab's next fetch, as 0.2.0 to 0.3.2 did.
 - A fetch whose undo of its own settings fails now has its tab replaced, so the next fetch
