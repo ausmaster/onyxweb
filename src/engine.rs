@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use chromiumoxide::Page;
-use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
 use chromiumoxide::cdp::browser_protocol::fetch::{
     DisableParams as FetchDisableParams, EnableParams as FetchEnableParams, EventRequestPaused,
     FailRequestParams, RequestPattern,
@@ -30,7 +29,7 @@ use crate::config::{
     ScreenshotConfigRs, WaitUntil,
 };
 use crate::error::{OnyxError, Result, navigation_failure};
-use crate::pool::{CertInfoRs, PageGuard, SCREEN_CHROME_PADDING_PX, block_patterns};
+use crate::pool::{CertInfoRs, PageGuard, block_patterns, metrics};
 use crate::result::ConsoleMessageRs;
 
 /// True when ``target`` differs from ``prev`` only by URL fragment (the part
@@ -240,18 +239,7 @@ pub async fn capture_page(
             // Per-call viewport override (e.g. different size just for this screenshot).
             if let Some((w, h)) = per_shot.viewport {
                 log::trace!(target: "onyxweb::engine", "[{url}] override viewport {w}x{h}");
-                page.execute(
-                    SetDeviceMetricsOverrideParams::builder()
-                        .width(w as i64)
-                        .height(h as i64)
-                        .device_scale_factor(base.viewport.device_scale_factor)
-                        .mobile(base.viewport.mobile)
-                        .screen_width(w as i64)
-                        .screen_height(h as i64 + SCREEN_CHROME_PADDING_PX)
-                        .build()
-                        .map_err(|e| OnyxError::Cdp(format!("metrics: {e}")))?,
-                )
-                .await?;
+                page.execute(metrics(base, w, h)).await?;
             }
 
             // Per-call URL blocking — apply the merged `base + per-call` list;
@@ -929,6 +917,12 @@ pub async fn capture_page(
     // owns it) — disabling would break auth on the next fetch.
     if per_call.block_navigation && !guard.auth_fetch_active() {
         undone = undone && page.execute(FetchDisableParams::default()).await.is_ok();
+    }
+
+    // A screenshot's viewport sized the tab and the screen it emulates: give back the client's.
+    if per_shot.viewport.is_some() {
+        let size = metrics(base, base.viewport.width, base.viewport.height);
+        undone = undone && page.execute(size).await.is_ok();
     }
 
     // On error, reset the page so the next URL on this tab isn't poisoned by

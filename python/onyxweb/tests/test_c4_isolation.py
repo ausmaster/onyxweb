@@ -1,11 +1,12 @@
 """C4 isolation — a fetch after any earlier fetches gives what a fresh client gives.
 
 Pooled tabs are reused, and a per-fetch setting changes the tab's CDP state: extra
-headers, init scripts, blocked URLs, the Fetch domain for navigation blocking. Each
-must be undone before the tab serves again. ``LEAKS`` runs earlier fetches with one
-setting on a one-tab client, then a control fetch, and compares the control with
-the same fetch on a fresh client: the requests the server saw, the beacons that
-loaded, status, final URL, redirects, HTML, console and in-page state. Every row
+headers, init scripts, blocked URLs, the Fetch domain for navigation blocking, a
+screenshot's viewport. Each must be undone before the tab serves again. ``LEAKS``
+runs earlier fetches with one setting on a one-tab client, then a control fetch,
+and compares the control with the same fetch on a fresh client: the requests the
+server saw, the beacons that loaded, status, final URL, redirects, HTML, console,
+in-page state, and the page's size and screen. Every row
 also runs with the earlier fetch timing out, where the setting applies before
 navigation, and checks the earlier fetch really differed from the fresh one.
 
@@ -23,6 +24,8 @@ request once it is cut. A fetch cut while its tab is being made leaves no tab: t
 pool holds the page targets a fresh client holds, counted on Chrome's DevTools port. A fetch
 cut once its remade tab is sent to it gives the pool back its slot and its permit. A fetch
 whose undo or reset fails has its tab replaced, so the next fetch meets none of its settings.
+A page that asks to stay is left and closed all the same. A tab the pool fails to make
+leaves no page target either.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from dataclasses import dataclass, field
 from json import dumps, load
 from random import Random
 from socket import socket
+from struct import unpack
 from threading import Event, Lock
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, Literal
@@ -70,7 +74,8 @@ _LEAK_PAGE = (
 # Read after load on every observed fetch: state a setting may have left behind.
 _READ = (
     "({state: document.getElementById('state') && document.getElementById('state').textContent,"
-    " visits: window.__visits || 0, leak: window.__leak || null})"
+    " visits: window.__visits || 0, leak: window.__leak || null,"
+    " size: [innerWidth, innerHeight, screen.width, screen.height]})"
 )
 _MUTATE = "document.getElementById('state').textContent = 'MUTATED'; window.__leak = 'pls'"
 # `load` waits for the image, so a fetch at `domcontentloaded` leaves its navigation open.
@@ -81,6 +86,13 @@ _BUSY_PAGE = (
     "addEventListener('DOMContentLoaded', () => setTimeout(() => {"
     " const end = Date.now() + 3000; while (Date.now() < end) {} }, 50))</script></body></html>"
 )
+# Once a click gives it user activation, it asks to stay when the tab leaves it or closes.
+_GUARDED_PAGE = (
+    f"<html><head>{_NO_ICON}</head><body>"
+    "<button id='stay' onclick=\"new Image().src = '/clicked'\">stay</button><script>"
+    "addEventListener('beforeunload', e => { e.preventDefault(); e.returnValue = ''; })"
+    "</script></body></html>"
+)
 TIMEOUT_MS = 400  # earlier fetch's budget when it must time out
 SLOW_S = 1.0  # the slow page, past TIMEOUT_MS plus the tab reset
 HELD_S = 1.5  # how long the held image takes, past the control fetch
@@ -90,8 +102,8 @@ _CUT_PAGE = "<html><body><img src='/beacon/cut.png'></body></html>"
 CUTS = 5  # fetches cut while their tab is being made
 COUNT_SETTLE_S = 0.3  # how long the page target count must hold before it is read
 SCENARIO_S = 60  # longest one cut scenario may take, so a hang fails
-# A timed-out or cancelled request may finish during a later fetch.
-_IGNORED = ("/slow", "/stall", "/held.png")
+# A timed-out or cancelled request, or a click's, may reach the server during a later fetch.
+_IGNORED = ("/slow", "/stall", "/held.png", "/clicked")
 Engine = Literal["shell", "full"]
 ENGINES: tuple[Engine, ...] = ("shell", "full")
 
@@ -118,7 +130,7 @@ def stalled() -> Event:
 
 @pytest.fixture(scope="module")
 def beaconed() -> Event:
-    """Set when the cut page's own request reaches the server."""
+    """Set when the cut page's own request, or the guarded page's click, reaches the server."""
     return Event()
 
 
@@ -177,10 +189,12 @@ def server(gauge: Gauge, stalled: Event, beaconed: Event) -> Iterator[HTTPServer
         s.expect_request("/stall").respond_with_handler(stall)
         s.expect_request("/held").respond_with_data(_HELD_PAGE, content_type="text/html")
         s.expect_request("/busy").respond_with_data(_BUSY_PAGE, content_type="text/html")
+        s.expect_request("/guarded").respond_with_data(_GUARDED_PAGE, content_type="text/html")
         s.expect_request("/held.png").respond_with_handler(held)
         s.expect_request("/who").respond_with_handler(who)
         s.expect_request("/cut_page").respond_with_handler(stall_then_ask)
         s.expect_request("/beacon/cut.png").respond_with_handler(asked)
+        s.expect_request("/clicked").respond_with_handler(asked)
         s.expect_request("/mark").respond_with_data(_SESSION_MARK, content_type="text/html")
         s.expect_request("/read").respond_with_data(_SESSION_READ, content_type="text/html")
         s.expect_request("/read_held").respond_with_data(
@@ -230,6 +244,7 @@ class Leak:
     times_out: bool = True  # also run with each earlier fetch timing out, and cancelled
     engines: tuple[Engine, ...] = ("shell",)  # where the completing and timing-out runs go
     fails_undo: bool = False  # each earlier fetch's undo of its headers fails
+    shot: bool = False  # each earlier call is a screenshot, with `earlier` as its kwargs
 
 
 LEAKS: dict[str, Leak] = {
@@ -266,6 +281,11 @@ LEAKS: dict[str, Leak] = {
     # Its main thread is busy once `DOMContentLoaded` fires, so after its timeout the tab does
     # not reset, and only replacing the tab hands the control a settled one.
     "page_that_will_not_reset": Leak(({},), slow="/busy", times_out=False, engines=()),
+    # A screenshot sizes the tab, and the screen its emulation reports, to its viewport.
+    "screenshot_viewport": Leak(({"viewport": (640, 360)},), shot=True, engines=ENGINES),
+    "page_that_asks_to_stay": Leak(
+        ({"actions": [Click(selector="#stay")]},), path="/guarded", times_out=False, engines=ENGINES
+    ),
     "action_error": Leak(({"actions": [Click(selector="#missing_LEAK")]},), times_out=False),
     "post_load_script_mutation": Leak(({"post_load_scripts": [_MUTATE]},), times_out=False),
     "prior_page_timers": Leak(({},), path="/timer", times_out=False),
@@ -290,6 +310,7 @@ _SOAK_PICKS = [
     and row.slow == "/slow"
     and not row.then
     and not row.fails_undo
+    and not row.shot
     for kwargs in row.earlier
 ]
 LEAKS["mixed_soak"] = Leak(tuple(Random(1234).choices(_SOAK_PICKS, k=30)), times_out=False)
@@ -353,15 +374,18 @@ def _seam(name: str) -> Callable[..., Any]:
 
 
 async def _cut(
-    fetch: Callable[..., Coroutine[Any, Any, RenderResult]],
-    stalled: Event,
+    fetch: Callable[..., Coroutine[Any, Any, object]],
+    reached: Event,
     url: str,
     kwargs: dict[str, Any],
 ) -> None:
-    """Fetch `url`, and cancel the fetch once its request is at the server: mid-navigation."""
-    stalled.clear()
+    """Fetch `url`, and cancel the fetch once the server sets `reached`.
+
+    `stalled` is set by the fetch's own request, so the cut lands mid-navigation.
+    """
+    reached.clear()
     fetching = create_task(fetch(url, **kwargs))
-    assert await to_thread(stalled.wait, CUT_WAIT_S), "the cut fetch never reached the server"
+    assert await to_thread(reached.wait, CUT_WAIT_S), "the cut fetch never reached the server"
     fetching.cancel()
     with suppress(CancelledError):
         await fetching
@@ -376,8 +400,9 @@ def _after_cuts(
     try:
         if used:
             run(client.fetch(server.url_for("/elsewhere")))
+        call = client.screenshot if row.shot else client.fetch
         for turn, kwargs in enumerate(row.earlier):
-            run(_cut(client.fetch, stalled, server.url_for("/stall") + f"?turn={turn}", kwargs))
+            run(_cut(call, stalled, server.url_for("/stall") + f"?turn={turn}", kwargs))
         cleared = cleared_navigations()
         observed = _observe(
             lambda url, **kwargs: run(client.fetch(url, **kwargs)),
@@ -417,7 +442,13 @@ def test_fetch_after_earlier_fetches_matches_a_fresh_client(  # noqa: PLR0913  #
                 # A distinct URL each turn: Chrome's cache holds a repeat until the first ends.
                 slow = server.url_for(row.slow) + f"?turn={turn}"
                 with pytest.raises(TimeoutError):
-                    client.fetch(slow, timeout_ms=TIMEOUT_MS, **kwargs)
+                    (client.screenshot if row.shot else client.fetch)(
+                        slow, timeout_ms=TIMEOUT_MS, **kwargs
+                    )
+            elif row.shot:
+                png = client.screenshot(server.url_for(row.path), **kwargs)
+                # A PNG's header holds its width and height at bytes 16 to 24.
+                assert unpack(">II", png[16:24]) == kwargs["viewport"], "the viewport did not apply"
             else:
                 if row.fails_undo:
                     _seam("_fail_next_undo")()
@@ -583,6 +614,57 @@ def test_cut_remake(server: HTTPServer, engine: Engine) -> None:
 
     before, after, landed = run(scenario())
     assert landed == CUTS, "a fetch ended before its cut, so it proves nothing"
+    assert after == before
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_failed_remake(server: HTTPServer, engine: Engine) -> None:
+    """A tab the pool fails to make leaves the pool's page targets as they were.
+
+    The browser refuses the timezone once the tab's page is open, so each fetch fails while
+    its tab is being made. A config the browser accepts then makes the tab again.
+    No existing test fits: every other test makes its tabs with a config the browser accepts.
+    """
+    port = _free_port()
+    args = [f"remote-debugging-port={port}"]
+    with Client(concurrency=1, engine=engine, chrome_args=args) as client:
+        client.fetch(server.url_for("/elsewhere"))
+        before = run(_settled_targets(port))
+        client.update_config(timezone="Not/A_Zone")
+        for _ in range(CUTS):
+            with pytest.raises(OnyxwebError, match="timezone"):
+                client.fetch(server.url_for("/elsewhere"))
+        client.update_config(timezone=None)
+        client.fetch(server.url_for("/elsewhere"))
+        assert len(run(_settled_targets(port))) == len(before)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_cut_guarded_page(server: HTTPServer, beaconed: Event, engine: Engine) -> None:
+    """A fetch cut on a page that asks to stay leaves the pool's page targets as they were.
+
+    Each fetch clicks the page's button, which gives the page user activation, and is cut once
+    the click's request reaches the server. Its tab is then closed while the page asks to stay.
+    No existing test fits: `test_cut_remake` counts tabs cut while they are made, not closed.
+    """
+    port = _free_port()
+    click = {"actions": [Click(selector="#stay", wait_after_ms=int(SLOW_S * 1000))]}
+
+    async def scenario() -> tuple[int, int]:
+        args = [f"remote-debugging-port={port}"]
+        async with (
+            timeout(SCENARIO_S),
+            AsyncClient(concurrency=1, engine=engine, chrome_args=args) as client,
+        ):
+            await client.fetch(server.url_for("/elsewhere"))
+            before = await _settled_targets(port)
+            for turn in range(CUTS):
+                url = server.url_for("/guarded") + f"?turn={turn}"
+                await _cut(client.fetch, beaconed, url, click)
+            await client.fetch(server.url_for("/elsewhere"))
+            return len(before), len(await _settled_targets(port))
+
+    before, after = run(scenario())
     assert after == before
 
 

@@ -27,6 +27,10 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
 ### Fixed
 - With the onyxweb library that fixes it, an MCP `fetch` its client cancels no longer hands
   its `headers` to that tab's next call.
+- With the onyxweb library that fixes it, a `screenshot` with a `viewport` no longer sizes
+  that tab's later calls.
+- With the onyxweb library that fixes it, a page that asks to stay when it is left no longer
+  fails that tab's next call.
 - A fetch is named `refused_url` only on the proxy's own record of refusing that fetch's
   address. In 0.1.3 a fetch whose https host was down was named `refused_url` when the proxy
   refused another address meanwhile. Another page's blocked request was enough.

@@ -18,6 +18,12 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
   tab already due for replacement.
 - A fetch cut while the pool makes its tab again no longer leaves a browser tab open, or the
   pool a tab short.
+- A `screenshot` with a `viewport` no longer sizes the tab, and the screen it emulates, for the
+  fetches after it.
+- A page that asks to stay when it is left, once a click gave it user activation, no longer
+  fails the tab's next fetch or keeps its tab open after a cut.
+- A tab the pool fails to make, ex: under a timezone the browser refuses, no longer leaves its
+  page and browser context open.
 
 ## [0.3.2] - 2026-11-24
 

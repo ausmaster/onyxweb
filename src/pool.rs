@@ -44,7 +44,7 @@ const DEFAULT_ISOLATED_WORLD_NAME: &str = "util";
 
 /// Added to the viewport height for `screen.height`, approximating a real
 /// desktop's title bar + tabs + toolbar (Linux Chrome, roughly).
-pub(crate) const SCREEN_CHROME_PADDING_PX: i64 = 74;
+const SCREEN_CHROME_PADDING_PX: i64 = 74;
 
 /// Forces `attachShadow` open + serializable so shadow content is walkable and
 /// `getHTML()` will serialize it. `serializable` is the load-bearing half —
@@ -661,14 +661,33 @@ fn accept_language_for(locale: &str) -> String {
     }
 }
 
-/// Create one page, apply base config, wire up persistent listeners.
+/// The device metrics a tab of `base` emulates at `width` × `height`.
+///
+/// The screen is sized too: Chrome's defaults to 800×600, so a taller viewport alone leaves
+/// `screen.height` below `innerHeight`, which no real desktop shows.
+pub(crate) fn metrics(
+    base: &ClientConfigRs,
+    width: u32,
+    height: u32,
+) -> SetDeviceMetricsOverrideParams {
+    SetDeviceMetricsOverrideParams::builder()
+        .width(i64::from(width))
+        .height(i64::from(height))
+        .device_scale_factor(base.viewport.device_scale_factor)
+        .mobile(base.viewport.mobile)
+        .screen_width(i64::from(width))
+        .screen_height(i64::from(height) + SCREEN_CHROME_PADDING_PX)
+        .build()
+        .expect("SetDeviceMetricsOverrideParams: every required field is set")
+}
+
+/// Create one tab: its browser context, unless `keep` names one, and its page.
 async fn create_pooled_page(
     browser: &BrowserLock<Browser>,
     base: &ClientConfigRs,
     generation: u64,
     keep: Option<BrowserContextId>,
 ) -> Result<PooledPage> {
-    let t0 = std::time::Instant::now();
     // Each tab gets its own browser context so cookies/storage are isolated
     // per-tab (no cross-fetch poisoning, no concurrent clobbering) and so the
     // proxy is per-context (creds stripped — Chrome ignores them here; supplied
@@ -693,6 +712,24 @@ async fn create_pooled_page(
             .await
             .map_err(OnyxError::from)?,
     };
+    let made = open_page(browser, base, generation, &browser_context_id, proxy_creds).await;
+    // A tab that fails half-made is closed with its context, whose id no caller then holds.
+    if made.is_err() {
+        let browser = browser.read().await;
+        let _ = browser.dispose_browser_context(browser_context_id).await;
+    }
+    made
+}
+
+/// Open a tab's page in its context, apply base config, wire up persistent listeners.
+async fn open_page(
+    browser: &BrowserLock<Browser>,
+    base: &ClientConfigRs,
+    generation: u64,
+    browser_context_id: &BrowserContextId,
+    proxy_creds: Option<(String, String)>,
+) -> Result<PooledPage> {
+    let t0 = std::time::Instant::now();
     let mut target = CreateTargetParams::new("about:blank");
     target.browser_context_id = Some(browser_context_id.clone());
     let page = browser
@@ -703,20 +740,8 @@ async fn create_pooled_page(
         .map_err(OnyxError::from)?;
     log::trace!(target: "onyxweb::pool", "new_page in {:?}", t0.elapsed());
 
-    // Chrome's screen also defaults to 800×600; without an override a taller
-    // viewport alone leaves screen.height < innerHeight — no real desktop is that.
-    page.execute(
-        SetDeviceMetricsOverrideParams::builder()
-            .width(base.viewport.width as i64)
-            .height(base.viewport.height as i64)
-            .device_scale_factor(base.viewport.device_scale_factor)
-            .mobile(base.viewport.mobile)
-            .screen_width(base.viewport.width as i64)
-            .screen_height(base.viewport.height as i64 + SCREEN_CHROME_PADDING_PX)
-            .build()
-            .map_err(|e| OnyxError::Cdp(format!("metrics: {e}")))?,
-    )
-    .await?;
+    page.execute(metrics(base, base.viewport.width, base.viewport.height))
+        .await?;
 
     // A bare `locale` or `user_agent_metadata` still needs a `user_agent` for
     // this CDP call; read Chrome's own rather than leaving it blank.
@@ -864,7 +889,7 @@ async fn create_pooled_page(
             EventResponseReceivedExtraInfo, ResourceType,
         };
         use chromiumoxide::cdp::browser_protocol::page::{
-            EventJavascriptDialogOpening, HandleJavaScriptDialogParams,
+            DialogType, EventJavascriptDialogOpening, HandleJavaScriptDialogParams,
         };
         use chromiumoxide::cdp::js_protocol::runtime::{
             ConsoleApiCalledType, EventConsoleApiCalled, EventExceptionThrown,
@@ -1146,21 +1171,22 @@ async fn create_pooled_page(
             }
         });
 
-        // Page.javascriptDialogOpening — auto-dismiss native dialogs
-        // (alert/confirm/prompt/beforeunload). Without this, any page
-        // that calls these blocks the lifecycle event waiting for a UI
-        // dismissal that never comes. Mirrors Playwright/Selenium defaults.
+        // Page.javascriptDialogOpening — answer every native dialog, or a page that opens one
+        // blocks the lifecycle event, waiting for a person who never comes. An alert, confirm
+        // or prompt is dismissed, as Playwright and Selenium do. A page that asks to stay is
+        // left anyway. The navigation or close it asks about is the pool's own; refused, it
+        // keeps the tab on that page, or open.
         let page_for_dialogs = page.clone();
         let mut dialog_stream = page
             .event_listener::<EventJavascriptDialogOpening>()
             .await
             .map_err(OnyxError::from)?;
         tokio::spawn(async move {
-            while let Some(_evt) = dialog_stream.next().await {
+            while let Some(evt) = dialog_stream.next().await {
                 let _ = page_for_dialogs
                     .execute(
                         HandleJavaScriptDialogParams::builder()
-                            .accept(false)
+                            .accept(evt.r#type == DialogType::Beforeunload)
                             .build()
                             .expect("HandleJavaScriptDialogParams: accept is set"),
                     )
@@ -1182,7 +1208,7 @@ async fn create_pooled_page(
 
     Ok(PooledPage {
         page,
-        browser_context_id,
+        browser_context_id: browser_context_id.clone(),
         console_messages,
         response,
         current_url,
