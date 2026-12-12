@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use chromiumoxide::auth::Credentials;
@@ -391,12 +391,8 @@ impl PagePool {
                 Ok(p) => {
                     guard.page = Some(p);
                     if made.send(Ok(guard)).is_ok() {
-                        let _ = HANDOVER.compare_exchange(
-                            HANDOVER_HOLD,
-                            HANDOVER_HELD,
-                            Ordering::AcqRel,
-                            Ordering::Acquire,
-                        );
+                        #[cfg(feature = "test-seams")]
+                        crate::seams::handover_sent();
                     }
                 }
                 Err(e) => {
@@ -405,9 +401,8 @@ impl PagePool {
                 }
             }
         });
-        if HANDOVER.load(Ordering::Acquire) != HANDOVER_OFF {
-            std::future::pending::<()>().await;
-        }
+        #[cfg(feature = "test-seams")]
+        crate::seams::hold_if_asked().await;
         taken
             .await
             .map_err(|e| OnyxError::Internal(format!("tab recreate: {e}")))?
@@ -439,12 +434,6 @@ impl PagePool {
         create_pooled_page(&self.browser, &base, generation, keep).await
     }
 
-    /// The pool's slots and its free permits. Each equals the pool's size while no fetch holds
-    /// a tab: a test seam.
-    pub fn balance(&self) -> (usize, usize) {
-        (self.pages.lock().len(), self.sem.available_permits())
-    }
-
     fn return_slot(&self, slot: Option<PooledPage>) {
         self.pages.lock().push(slot);
         log::trace!(target: "onyxweb::pool", "slot returned to pool");
@@ -467,14 +456,6 @@ impl PagePool {
         }
     }
 }
-
-/// A test seam at the moment a remade tab is sent to its caller. While it is not
-/// `HANDOVER_OFF`, the caller never reads the tab, so a test can cut it there. The send sets
-/// `HANDOVER_HELD`.
-pub static HANDOVER: AtomicU8 = AtomicU8::new(HANDOVER_OFF);
-pub const HANDOVER_OFF: u8 = 0;
-pub const HANDOVER_HOLD: u8 = 1;
-pub const HANDOVER_HELD: u8 = 2;
 
 /// Longest a tab's close is waited for. A healthy close takes milliseconds; a tab that does
 /// not answer is left to the browser's own shutdown.

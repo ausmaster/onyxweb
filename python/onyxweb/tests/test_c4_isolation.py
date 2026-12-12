@@ -49,9 +49,12 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
 
 cleared_navigations = _onyxweb._cleared_navigations  # noqa: SLF001  # the extension's test seam
-hold_handover = _onyxweb._hold_handover  # noqa: SLF001  # the extension's test seam
-handover_held = _onyxweb._handover_held  # noqa: SLF001  # the extension's test seam
-fail_next_undo = _onyxweb._fail_next_undo  # noqa: SLF001  # the extension's test seam
+# The fault injectors exist only in a build with the cargo feature `test-seams`, as CI's and
+# the gate's builds are. A release build leaves them out, and the rows that drive them skip.
+SEAMS = hasattr(_onyxweb, "_hold_handover")
+_NEEDS_SEAMS = pytest.mark.skipif(
+    not SEAMS, reason="needs a build with the cargo feature test-seams"
+)
 
 # Full Chrome asks for `/favicon.ico` on its own timer after `load`, so whether that request
 # falls inside a fetch's span is chance. A page that names its own icon asks for none.
@@ -301,7 +304,19 @@ _OPEN_AFTER_SUCCESS = {
 }
 LEAK_CASES = [
     *(
-        pytest.param(name, earlier, engine, marks=_OPEN_AFTER_SUCCESS.get(name, ()))
+        pytest.param(
+            name,
+            earlier,
+            engine,
+            marks=[
+                mark
+                for mark in (
+                    _OPEN_AFTER_SUCCESS.get(name),
+                    _NEEDS_SEAMS if row.fails_undo else None,
+                )
+                if mark is not None
+            ],
+        )
         for name, row in LEAKS.items()
         for earlier in (("completes", "times_out") if row.times_out else ("completes",))
         for engine in row.engines
@@ -320,6 +335,12 @@ LEAK_CASES = [
 def fresh() -> dict[str, dict[str, object]]:
     """The control fetch on a fresh client, cached by client kwargs and URL."""
     return {}
+
+
+def _seam(name: str) -> Callable[..., Any]:
+    """Look up a fault injector of a build with the cargo feature `test-seams`."""
+    seam: Callable[..., Any] = getattr(_onyxweb, name)
+    return seam
 
 
 async def _cut(
@@ -390,7 +411,7 @@ def test_fetch_after_earlier_fetches_matches_a_fresh_client(  # noqa: PLR0913  #
                     client.fetch(slow, timeout_ms=TIMEOUT_MS, **kwargs)
             else:
                 if row.fails_undo:
-                    fail_next_undo()
+                    _seam("_fail_next_undo")()
                 seen = _observe(client.fetch, server, server.url_for(row.path), **kwargs)
                 assert seen != expected, "the earlier fetch showed nothing of its setting"
         cleared = cleared_navigations()
@@ -595,21 +616,18 @@ def test_cut_session_remake(server: HTTPServer, stalled: Event, engine: Engine) 
     assert after == before
 
 
-def _pool_balance(client: AsyncClient) -> tuple[int, int]:
-    """Read the pool's slots and free permits: each equals its size while no fetch holds a tab."""
-    return client._rust._pool_balance()  # noqa: SLF001  # the extension's test seam
-
-
+@_NEEDS_SEAMS
 @pytest.mark.parametrize("engine", ENGINES)
 def test_cut_handover(server: HTTPServer, engine: Engine) -> None:
     """A fetch cut once its remade tab is sent to it, before it reads it, leaves the pool whole.
 
-    The pool's 1 slot and its permit both come back. No existing test fits: the row above cuts
-    while the browser makes the tab, and only a seam holds a fetch in the moment after the tab
-    is sent.
+    The pool has 1 tab, so the client's next fetch gets one only if the cut gave its slot back.
+    No existing test fits: `test_cut_remake` cuts while the browser makes the tab, and only a
+    seam holds a fetch in the moment after the tab is sent.
     """
+    hold_handover, handover_held = _seam("_hold_handover"), _seam("_handover_held")
 
-    async def scenario() -> tuple[bool, bool, tuple[int, int]]:
+    async def scenario() -> tuple[bool, bool, int]:
         async with timeout(SCENARIO_S), AsyncClient(concurrency=1, engine=engine) as client:
             await client.fetch(server.url_for("/elsewhere"))
             client.update_config(viewport=(1201, 800))  # so the next fetch makes its tab again
@@ -625,14 +643,11 @@ def test_cut_handover(server: HTTPServer, engine: Engine) -> None:
                     await fetching
             finally:
                 hold_handover(hold=False)
-            # The cut fetch is dropped on the extension's own threads, after `await` returns.
-            deadline = monotonic() + CUT_WAIT_S
-            balance = await to_thread(_pool_balance, client)
-            while balance != (1, 1) and monotonic() < deadline:
-                balance = await to_thread(_pool_balance, client)
-            return held, fetching.cancelled(), balance
+            async with timeout(CUT_WAIT_S):
+                after = await client.fetch(server.url_for("/elsewhere"))
+            return held, fetching.cancelled(), after.status_code
 
-    assert run(scenario()) == (True, True, (1, 1))
+    assert run(scenario()) == (True, True, 200)
 
 
 # `localStorage` belongs to one tab's browser context and survives a fetch, so a page that reads

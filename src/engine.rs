@@ -5,7 +5,7 @@
 //! capture, reset on error. Pool pages keep their base config + console
 //! listeners across fetches.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use chromiumoxide::Page;
@@ -907,7 +907,12 @@ pub async fn capture_page(
         && let Ok(json) = serde_json::to_value(&base.network.extra_headers)
     {
         let headers = chromiumoxide::cdp::browser_protocol::network::Headers::new(json);
-        undone &= !FAIL_NEXT_UNDO.swap(false, Ordering::Relaxed)
+        // A test build can make this undo fail on purpose.
+        #[cfg(feature = "test-seams")]
+        let skipped = crate::seams::undo_fails();
+        #[cfg(not(feature = "test-seams"))]
+        let skipped = false;
+        undone &= !skipped
             && page
                 .execute(SetExtraHttpHeadersParams::new(headers))
                 .await
@@ -1017,10 +1022,6 @@ const BLANK_GRACE: Duration = Duration::from_millis(250);
 /// process started. Each one is a fault, because a tab is to go back to the pool settled. A test
 /// reads it before and after a fetch.
 pub static CLEARED_NAVIGATIONS: AtomicU64 = AtomicU64::new(0);
-
-/// Set by a test to make 1 undo fail. The next fetch that puts the client's headers back skips
-/// that call, and counts it as failed.
-pub static FAIL_NEXT_UNDO: AtomicBool = AtomicBool::new(false);
 
 /// Take the tab off whatever document it is on, and wait for the blank page to commit.
 ///

@@ -942,11 +942,6 @@ impl Client {
         Ok(())
     }
 
-    /// The pool's slots and its free permits; each equals its size while no fetch holds a tab.
-    fn _pool_balance(&self) -> (usize, usize) {
-        self.inner.pool.balance()
-    }
-
     /// Open a session: a run of fetches that share one tab, and so share what the first left in
     /// it. The tab is leased on the first fetch; closing the session returns it to the pool.
     fn session(&self) -> PyResult<Session> {

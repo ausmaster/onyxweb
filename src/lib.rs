@@ -16,6 +16,8 @@ mod hash;
 mod pool;
 mod result;
 mod runtime;
+#[cfg(feature = "test-seams")]
+mod seams;
 
 use client::Client;
 use dom::{Buckets, Dom, Element};
@@ -54,31 +56,6 @@ fn _error_kinds() -> Vec<&'static str> {
 #[pyfunction]
 fn _cleared_navigations() -> u64 {
     engine::CLEARED_NAVIGATIONS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Hold the next caller of a remade tab once the tab is sent to it, so a test can cut it there;
-/// `hold=False` stops holding.
-#[pyfunction]
-#[pyo3(signature = (*, hold))]
-fn _hold_handover(hold: bool) {
-    let state = if hold {
-        pool::HANDOVER_HOLD
-    } else {
-        pool::HANDOVER_OFF
-    };
-    pool::HANDOVER.store(state, std::sync::atomic::Ordering::Release);
-}
-
-/// Whether a remade tab was sent to a held caller.
-#[pyfunction]
-fn _handover_held() -> bool {
-    pool::HANDOVER.load(std::sync::atomic::Ordering::Acquire) == pool::HANDOVER_HELD
-}
-
-/// Make the next fetch's undo of its headers fail, so a test sees what a failed undo leaves.
-#[pyfunction]
-fn _fail_next_undo() {
-    engine::FAIL_NEXT_UNDO.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Change Rust-side log level at runtime. Called from Python's
@@ -132,8 +109,7 @@ fn onyxweb_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_set_rust_log_level, m)?)?;
     m.add_function(wrap_pyfunction!(_error_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(_cleared_navigations, m)?)?;
-    m.add_function(wrap_pyfunction!(_hold_handover, m)?)?;
-    m.add_function(wrap_pyfunction!(_handover_held, m)?)?;
-    m.add_function(wrap_pyfunction!(_fail_next_undo, m)?)?;
+    #[cfg(feature = "test-seams")]
+    seams::register(m)?;
     Ok(())
 }
