@@ -5,7 +5,7 @@
 //! capture, reset on error. Pool pages keep their base config + console
 //! listeners across fetches.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use chromiumoxide::Page;
@@ -875,29 +875,31 @@ pub async fn capture_page(
     };
 
     // Per-call init script cleanup — runs unconditionally so we never leak
-    // scripts to the next fetch on this pooled tab. Errors here are swallowed:
-    // the page may already be in a bad state if we got here via a CDP failure,
-    // and surfacing a cleanup error would mask the original cause.
+    // scripts to the next fetch on this pooled tab. An error here is not raised, since it would
+    // mask the original cause. Any undo that fails has the tab replaced.
+    let mut undone = true;
     for id in &script_ids {
-        let _ = page
+        undone &= page
             .execute(RemoveScriptToEvaluateOnNewDocumentParams::new(id.clone()))
-            .await;
+            .await
+            .is_ok();
     }
 
     // Per-call URL-block cleanup — restore the Client-level baseline so the
     // per-call additions don't leak to the next fetch. Sending an empty
     // pattern list clears all blocks if the base list is itself empty.
     if !per_call.block_urls.is_empty() {
-        let _ = page
+        undone &= page
             .execute(SetBlockedUrLsParams {
                 url_patterns: Some(block_patterns(&base.network.block_urls)),
             })
-            .await;
+            .await
+            .is_ok();
     }
 
     // Per-call extra-headers cleanup — restore the Client-level baseline so
     // per-call overrides don't leak to subsequent fetches on this pooled tab.
-    // Mirrors the block_urls cleanup pattern; same swallow-error semantics
+    // Mirrors the block_urls cleanup pattern; same error semantics
     // (cleanup failure must not mask the original cause). Triggers on either
     // per_call/per_shot extras OR a base Referer that we lifted out — both
     // paths called `setExtraHTTPHeaders` with a modified header set.
@@ -905,7 +907,11 @@ pub async fn capture_page(
         && let Ok(json) = serde_json::to_value(&base.network.extra_headers)
     {
         let headers = chromiumoxide::cdp::browser_protocol::network::Headers::new(json);
-        let _ = page.execute(SetExtraHttpHeadersParams::new(headers)).await;
+        undone &= !FAIL_NEXT_UNDO.swap(false, Ordering::Relaxed)
+            && page
+                .execute(SetExtraHttpHeadersParams::new(headers))
+                .await
+                .is_ok();
     }
 
     // Per-call navigation-block cleanup — disable the Fetch domain this call
@@ -913,19 +919,18 @@ pub async fn capture_page(
     // authenticated proxy, where we never enabled our own Fetch (chromiumoxide
     // owns it) — disabling would break auth on the next fetch.
     if per_call.block_navigation && !guard.auth_fetch_active() {
-        let _ = page.execute(FetchDisableParams::default()).await;
+        undone &= page.execute(FetchDisableParams::default()).await.is_ok();
     }
 
     // On error, reset the page so the next URL on this tab isn't poisoned by
-    // a half-loaded predecessor.
-    if matches!(&fut_result, Err(_) | Ok(Err(_))) {
-        // A reset that fails means the tab itself is wedged (a stuck navigation, or a target that
-        // died), so mark it and the pool recreates it before the next fetch.
-        if leave_for_blank(page, RESET_TIMEOUT).await.is_err() {
-            guard.mark_poisoned();
-        }
+    // a half-loaded predecessor. A reset that fails means the tab itself is wedged (a stuck
+    // navigation, or a target that died).
+    let reset = !matches!(&fut_result, Err(_) | Ok(Err(_)))
+        || leave_for_blank(page, RESET_TIMEOUT).await.is_ok();
+    // A tab whose undo or reset failed stays unsettled, so its guard has it replaced.
+    if undone && reset {
+        unsettled.settled();
     }
-    unsettled.settled();
 
     let mut result = fut_result.map_err(|_| {
         if reached_lifecycle.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1012,6 +1017,10 @@ const BLANK_GRACE: Duration = Duration::from_millis(250);
 /// process started. Each one is a fault, because a tab is to go back to the pool settled. A test
 /// reads it before and after a fetch.
 pub static CLEARED_NAVIGATIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Set by a test to make 1 undo fail. The next fetch that puts the client's headers back skips
+/// that call, and counts it as failed.
+pub static FAIL_NEXT_UNDO: AtomicBool = AtomicBool::new(false);
 
 /// Take the tab off whatever document it is on, and wait for the blank page to commit.
 ///

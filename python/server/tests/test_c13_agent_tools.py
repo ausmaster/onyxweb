@@ -1184,13 +1184,14 @@ async def test_every_option_reaches_the_browser(name: str) -> None:
     assert [block.type for block in content].count("image") == int(row.image)
 
 
-async def test_a_cancelled_fetch_leaves_its_headers_off_the_next_call(
-    httpserver: HTTPServer,
-) -> None:
+async def test_cancel(httpserver: HTTPServer) -> None:
     """A client cancels a ``fetch`` that set ``headers`` while its request is at the origin.
 
     The browser has 1 tab, so the next call lands on the tab the cut call used. The cancel is
-    the protocol's own notification, which stops the call's handler and the fetch under it.
+    the protocol's own notification, which stops the call's handler and the fetch under it. The
+    cancel's answer and the next call land inside `STALL_S`, before the cut page's response:
+    the cut call never ran to its end. No existing test fits: a cancel is a notification sent
+    mid-call, which no row of a table sends.
     """
     stalled = Event()
 
@@ -1210,12 +1211,15 @@ async def test_a_cancelled_fetch_leaves_its_headers_off_the_next_call(
             calling = create_task(session.call_tool("fetch", args))
             assert await to_thread(stalled.wait, ARRIVE_S), "the cut call never reached the origin"
             cancel = CancelledNotification(params=CancelledNotificationParams(requestId=cut_id))
-            await session.send_notification(ClientNotification(cancel))
-            # The server answers a cancelled call once its handler has stopped.
-            with pytest.raises(McpError, match="Request cancelled"):
-                await calling
-            seen = len(httpserver.log)
-            fetched = await session.call_tool("fetch", {"url": httpserver.url_for("/plain")})
+            async with timeout(STALL_S):
+                await session.send_notification(ClientNotification(cancel))
+                # The server answers a cancelled call once its handler has stopped.
+                with pytest.raises(McpError, match="Request cancelled"):
+                    await calling
+                seen = len(httpserver.log)
+                fetched = await session.call_tool(
+                    "fetch", {"url": httpserver.url_for("/plain")}
+                )
     assert not fetched.isError, fetched
     sent = [req for req, _ in httpserver.log[seen:] if req.path == "/plain"]
     assert [req.headers.get("X-Leak") for req in sent] == [None]

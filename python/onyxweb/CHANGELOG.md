@@ -5,22 +5,17 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 
 ## [Unreleased]
 
-### Security
-- A fetch cancelled by its caller no longer hands its settings to the tab's next fetch. An
-  `AsyncClient` call cut mid-way, by `task.cancel()`, `asyncio.timeout` or an MCP client's
-  cancel, skipped the undo that runs when a fetch ends. Its `extra_headers`, `scripts` and
-  `block_urls` stayed on the tab, and the next fetch there sent those headers to its own origin.
-  The cut page also kept loading, and asked for what it named with those headers. Every release
-  from 0.2.0 holds this; a sync call cannot be cut, and a `batch` runs each fetch to its end.
-- A fetch that ends before its undo now closes its tab at once, and the pool makes it again in
-  the same browser context on its next use. A session keeps what its pages stored when a tab is
-  free. With every tab in use, another caller may take the remade tab, and the session's pages
-  are gone. An error raised before a fetch's own timeout takes the same path.
+### Changed
+- A session whose fetch is cut gives its tab back to be made again, so a caller waiting for a
+  tab may meet what the session's pages stored.
 
 ### Fixed
-- A fetch cut while the pool remade its tab no longer leaves a browser tab open for the life of
-  the client. A config change, or a tab marked for replacement, remakes the tab on its next fetch.
-  That work now runs on its own, and a tab no caller took goes back to the pool.
+- An `AsyncClient` fetch cut by its caller no longer hands its `extra_headers`, `scripts` or
+  `block_urls` to the tab's next fetch, as 0.2.0 to 0.3.2 did.
+- A fetch whose undo of its own settings fails now has its tab replaced, so the next fetch
+  meets none of those settings.
+- A fetch cut while the pool makes its tab again no longer leaves a browser tab open, or the
+  pool a tab short.
 
 ## [0.3.2] - 2026-11-24
 

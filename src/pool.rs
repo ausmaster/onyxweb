@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::Duration;
 
 use chromiumoxide::auth::Credentials;
@@ -348,55 +348,66 @@ impl PagePool {
             .pop()
             .expect("semaphore permitted but pool is empty");
         let generation = self.generation.load(Ordering::Acquire);
-        let (pooled, permit) = match slot {
+        let guard = match slot {
             Some(p) if !p.poisoned.load(Ordering::Acquire) && p.generation == generation => {
-                (p, permit)
+                PageGuard {
+                    page: Some(p),
+                    pool: self.clone(),
+                    _permit: permit,
+                }
             }
             stale => self.recreate(stale, generation, permit).await?,
         };
-        pooled.start_fetch();
+        guard.start_fetch();
         log::trace!(
             target: "onyxweb::pool",
             "acquired page (waited {:?}, pool available={})",
             t0.elapsed(),
             self.sem.available_permits()
         );
-        Ok(PageGuard {
-            page: Some(pooled),
-            pool: self.clone(),
-            _permit: permit,
-        })
+        Ok(guard)
     }
 
-    /// Makes a slot's tab again in a task of its own, which holds the slot and its permit until
-    /// a caller has the tab. A caller cut while the browser makes the tab would drop it with
-    /// nothing left to close it. The task puts a tab no caller took back in the pool.
+    /// Makes a slot's tab again in a task of its own, which keeps the slot and its permit in a
+    /// guard. The task sends that guard to the caller. A caller cut before it reads the guard
+    /// drops it, and the guard gives the tab back to the pool.
     async fn recreate(
         self: &Arc<Self>,
         stale: Option<PooledPage>,
         generation: u64,
         permit: OwnedSemaphorePermit,
-    ) -> Result<(PooledPage, OwnedSemaphorePermit)> {
+    ) -> Result<PageGuard> {
         let (made, taken) = oneshot::channel();
         let pool = self.clone();
         tokio::spawn(async move {
-            // Drops back as an empty slot unless disarmed, so a failure leaves no permit
-            // without a tab. It drops before the permit, so no caller meets an empty pool.
-            let mut lost = LostSlot(Some(&pool));
+            // Empty, the guard gives its slot back empty, so a failed remake leaves no permit
+            // without a slot.
+            let mut guard = PageGuard {
+                page: None,
+                pool: pool.clone(),
+                _permit: permit,
+            };
             match pool.remake(stale, generation).await {
                 Ok(p) => {
-                    lost.0 = None;
-                    if let Err(Ok((p, _permit))) = made.send(Ok((p, permit))) {
-                        pool.return_page(p);
+                    guard.page = Some(p);
+                    if made.send(Ok(guard)).is_ok() {
+                        let _ = HANDOVER.compare_exchange(
+                            HANDOVER_HOLD,
+                            HANDOVER_HELD,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        );
                     }
                 }
                 Err(e) => {
-                    drop(lost);
-                    drop(permit);
+                    drop(guard);
                     let _ = made.send(Err(e));
                 }
             }
         });
+        if HANDOVER.load(Ordering::Acquire) != HANDOVER_OFF {
+            std::future::pending::<()>().await;
+        }
         taken
             .await
             .map_err(|e| OnyxError::Internal(format!("tab recreate: {e}")))?
@@ -428,9 +439,15 @@ impl PagePool {
         create_pooled_page(&self.browser, &base, generation, keep).await
     }
 
-    fn return_page(&self, p: PooledPage) {
-        self.pages.lock().push(Some(p));
-        log::trace!(target: "onyxweb::pool", "page returned to pool");
+    /// The pool's slots and its free permits. Each equals the pool's size while no fetch holds
+    /// a tab: a test seam.
+    pub fn balance(&self) -> (usize, usize) {
+        (self.pages.lock().len(), self.sem.available_permits())
+    }
+
+    fn return_slot(&self, slot: Option<PooledPage>) {
+        self.pages.lock().push(slot);
+        log::trace!(target: "onyxweb::pool", "slot returned to pool");
     }
 
     /// Close every page in the pool. Call before dropping the Browser so we
@@ -451,13 +468,21 @@ impl PagePool {
     }
 }
 
+/// A test seam at the moment a remade tab is sent to its caller. While it is not
+/// `HANDOVER_OFF`, the caller never reads the tab, so a test can cut it there. The send sets
+/// `HANDOVER_HELD`.
+pub static HANDOVER: AtomicU8 = AtomicU8::new(HANDOVER_OFF);
+pub const HANDOVER_OFF: u8 = 0;
+pub const HANDOVER_HOLD: u8 = 1;
+pub const HANDOVER_HELD: u8 = 2;
+
 /// Longest a tab's close is waited for. A healthy close takes milliseconds; a tab that does
 /// not answer is left to the browser's own shutdown.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// Held by a fetch while it changes its tab. A fetch cut by its caller drops it before
-/// `settled`, as does an error before the fetch's undo. It then marks the tab for replacement
-/// and closes it at once. Nothing the fetch set reaches a later fetch, or keeps running.
+/// `settled`, as does an error before the fetch's undo, or an undo that failed. It then marks
+/// the tab for replacement, so no later fetch is handed it, and asks the browser to close it.
 pub struct Unsettled<'a>(Option<&'a PageGuard>);
 
 impl Unsettled<'_> {
@@ -475,17 +500,6 @@ impl Drop for Unsettled<'_> {
             crate::runtime::shared().spawn(async move {
                 let _ = tokio::time::timeout(CLOSE_WAIT, page.close()).await;
             });
-        }
-    }
-}
-
-/// Pushes an empty slot back to its pool when dropped while armed.
-struct LostSlot<'a>(Option<&'a PagePool>);
-
-impl Drop for LostSlot<'_> {
-    fn drop(&mut self) {
-        if let Some(pool) = self.0 {
-            pool.pages.lock().push(None);
         }
     }
 }
@@ -644,10 +658,10 @@ impl PageGuard {
 }
 
 impl Drop for PageGuard {
+    /// Gives the slot back before the permit drops, so no caller meets an empty pool. An empty
+    /// guard gives its slot back empty, and `acquire` makes its tab again.
     fn drop(&mut self) {
-        if let Some(p) = self.page.take() {
-            self.pool.return_page(p);
-        }
+        self.pool.return_slot(self.page.take());
     }
 }
 

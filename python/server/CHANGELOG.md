@@ -25,6 +25,8 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
   redirect to a private address, are `refused_url` as before.
 
 ### Fixed
+- An MCP `fetch` its client cancels no longer hands its `headers` to the next call on that
+  tab, with onyxweb from the release after 0.3.2.
 - A fetch is named `refused_url` only on the proxy's own record of refusing that fetch's
   address. In 0.1.3 a fetch whose https host was down was named `refused_url` when the proxy
   refused another address meanwhile. Another page's blocked request was enough.
