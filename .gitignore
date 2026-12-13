@@ -26,6 +26,12 @@ dist/
 # Ruff
 .ruff_cache/
 
+# cargo-fuzz output: the build, the fuzzer's corpus and its crash inputs, on any branch
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/Cargo.lock
+
 CLAUDE.md
 
 # Bundled chromium binaries — populated at wheel build time (`uv run onyxweb-download-chrome`).
