@@ -37,6 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
 from json import dumps, load
+from os import environ
 from random import Random
 from socket import socket
 from struct import unpack
@@ -57,8 +58,11 @@ cleared_navigations = _onyxweb._cleared_navigations  # noqa: SLF001  # the exten
 # The fault injectors exist only in a build with the cargo feature `test-seams`, as CI's and
 # the gate's builds are. A release build leaves them out, and the rows that drive them skip.
 SEAMS = hasattr(_onyxweb, "_hold_handover")
+# The gate and CI set it, so a build without the injectors fails there instead of skipping.
+SEAMS_REQUIRED = bool(environ.get("REQUIRE_TEST_SEAMS"))
 _NEEDS_SEAMS = pytest.mark.skipif(
-    not SEAMS, reason="needs a build with the cargo feature test-seams"
+    not SEAMS and not SEAMS_REQUIRED,
+    reason="needs a build with the cargo feature test-seams",
 )
 
 # Full Chrome asks for `/favicon.ico` on its own timer after `load`, so whether that request
@@ -351,6 +355,8 @@ def fresh() -> dict[str, dict[str, object]]:
 
 def _seam(name: str) -> Callable[..., Any]:
     """Look up a fault injector of a build with the cargo feature `test-seams`."""
+    if not SEAMS:
+        pytest.fail("REQUIRE_TEST_SEAMS is set, but this build lacks the cargo feature test-seams")
     seam: Callable[..., Any] = getattr(_onyxweb, name)
     return seam
 
