@@ -116,18 +116,18 @@ REQUESTS: dict[str, Request] = {
     "a_timeout_over_the_ceiling": Request(
         {**OK, "timeout_ms": 999_999},
         status=400,
-        kind="invalid_request",
+        kind="refused_option",
         says=("timeout_ms",),
         engines=(),
     ),
     "an_unknown_wait_until": Request(
-        {**OK, "wait_until": "never"}, 400, "invalid_request", ("wait_until",), ()
+        {**OK, "wait_until": "never"}, 400, "refused_option", ("wait_until",), ()
     ),
     "a_header_chrome_computes": Request(
-        {**OK, "headers": {"Host": "x"}}, 400, "invalid_request", ("cannot set 'Host'",), ()
+        {**OK, "headers": {"Host": "x"}}, 400, "refused_option", ("cannot set 'Host'",), ()
     ),
     "too_many_block_patterns": Request(
-        {**OK, "block_urls": ["*://a.test/*"] * 51}, 400, "invalid_request", ("block_urls",), ()
+        {**OK, "block_urls": ["*://a.test/*"] * 51}, 400, "refused_option", ("block_urls",), ()
     ),
     "a_header_that_is_not_a_string": Request(
         {**OK, "headers": {"a": 1}}, 422, "invalid_request", ("headers",), ()
@@ -155,15 +155,15 @@ REQUESTS: dict[str, Request] = {
         {**OK, **_SHOT}, engines=("shell",), asked=_SHOT_ASKED, path="/screenshot"
     ),
     "screenshot_of_a_private_address": Request(
-        {"url": _PRIVATE}, 400, "invalid_request", ("private",), (), path="/screenshot"
+        {"url": _PRIVATE}, 400, "refused_url", ("private",), (), path="/screenshot"
     ),
     "screenshot_of_an_unknown_format": Request(
-        {**OK, "format": "gif"}, 400, "invalid_request", ("format must be",), (), path="/screenshot"
+        {**OK, "format": "gif"}, 400, "refused_option", ("format must be",), (), path="/screenshot"
     ),
     "screenshot_quality_over_100": Request(
         {**OK, "quality": 101},
         400,
-        "invalid_request",
+        "refused_option",
         ("quality must be",),
         (),
         path="/screenshot",
@@ -172,7 +172,7 @@ REQUESTS: dict[str, Request] = {
     "screenshot_viewport_of_zero": Request(
         {**OK, "viewport": [0, 480]},
         400,
-        "invalid_request",
+        "refused_option",
         ("viewport must be",),
         (),
         path="/screenshot",
@@ -200,7 +200,7 @@ REQUESTS: dict[str, Request] = {
     "fetch_all_of_a_private_address": Request(
         {"url": _PRIVATE},
         400,
-        "invalid_request",
+        "refused_url",
         ("private",),
         (),
         path="/fetch_all",
@@ -218,7 +218,7 @@ REQUESTS: dict[str, Request] = {
     "fetch_select_of_no_view": Request(
         {**OK, "select": ["dom"]},
         400,
-        "invalid_request",
+        "refused_option",
         ("'dom'", "main_text"),
         (),
         names=OK["url"],
@@ -248,7 +248,7 @@ REQUESTS: dict[str, Request] = {
     # One bad URL never fails the rest: it is a line of its own, in its place.
     "a_refused_url_is_a_line_in_its_place": Request(
         {"urls": [PUBLIC + "one", _PRIVATE, PUBLIC + "two"]},
-        lines=("snapshot", "invalid_request", "snapshot"),
+        lines=("snapshot", "refused_url", "snapshot"),
         asked={},
         path="/batch",
     ),
@@ -259,13 +259,13 @@ REQUESTS: dict[str, Request] = {
         {**TWO, "select": ["title"]}, lines=("page", "page"), asked={}, path="/batch"
     ),
     "a_batch_select_of_no_view": Request(
-        {**TWO, "select": ["bogus"]}, 400, "invalid_request", ("'bogus'",), (), path="/batch"
+        {**TWO, "select": ["bogus"]}, 400, "refused_option", ("'bogus'",), (), path="/batch"
     ),
     "a_batch_of_no_urls": Request(
-        {"urls": []}, 400, "invalid_request", ("urls holds 0",), (), path="/batch"
+        {"urls": []}, 400, "refused_option", ("urls holds 0",), (), path="/batch"
     ),
     "a_batch_over_the_limit": Request(
-        {"urls": [PUBLIC + "x"] * 51}, 400, "invalid_request", ("urls holds 51",), (), path="/batch"
+        {"urls": [PUBLIC + "x"] * 51}, 400, "refused_option", ("urls holds 51",), (), path="/batch"
     ),
     "a_batch_needs_a_list": Request(
         {"urls": PUBLIC}, 422, "invalid_request", ("urls",), (), path="/batch"
@@ -313,21 +313,21 @@ REQUESTS: dict[str, Request] = {
         (),
         headers={"content-type": "application/json"},
     ),
-    # The core's own refusals reach HTTP as 400s with the same message MCP shows.
+    # The core's own refusals reach HTTP as 400s with their own kind, and the message MCP shows.
     "a_private_address": Request(
         {"url": "http://127.0.0.1/"},
         400,
-        "invalid_request",
+        "refused_url",
         ("private",),
         (),
         names="http://127.0.0.1/",
     ),
-    "a_file_url": Request({"url": "file:///etc/passwd"}, 400, "invalid_request", ("http",), ()),
+    "a_file_url": Request({"url": "file:///etc/passwd"}, 400, "refused_url", ("http",), ()),
     "a_settle_over_the_ceiling": Request(
-        {**OK, "wait_ms": 999_999}, 400, "invalid_request", ("wait_ms",), (), names=OK["url"]
+        {**OK, "wait_ms": 999_999}, 400, "refused_option", ("wait_ms",), (), names=OK["url"]
     ),
     "an_unknown_engine": Request(
-        {**OK, "engine": "turbo"}, 400, "invalid_request", ("'shell'",), ()
+        {**OK, "engine": "turbo"}, 400, "refused_option", ("'shell'",), ()
     ),
     # The core's size limit is a 413 with its own kind, so a caller can tell it from a bad request.
     "a_page_over_the_size_cap": Request(

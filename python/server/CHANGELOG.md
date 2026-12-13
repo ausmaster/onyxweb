@@ -19,6 +19,9 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
   Either way, it names `ONYXWEB_SERVER_CONCURRENCY` as a way out only from 2 tabs up. It does so
   only when 1 tab (800 open files) fits under the hard limit. A `ServerCore` raises `OpenFileLimit`
   (an `OSError`) in both cases. On Windows, which has no such limit, nothing is checked.
+- **Breaking:** Over HTTP, a refused URL is a 400 of kind `refused_url`, and a refused option a
+  400 of kind `refused_option`. 0.1.3 named both `invalid_request`, so the cause was lost; MCP
+  and a batch's `stats` already used these names.
 - **Breaking:** A redirect over https to a private address fails as `cdp` (a 502), where 0.1.3
   named it `refused_url` (a 400). The browser reports a failed tunnel there, and not which host
   it was for. The address is not reached either way. A private start URL, and a plain-http

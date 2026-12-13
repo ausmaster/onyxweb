@@ -170,7 +170,8 @@ def _problem(failure: BaseException) -> tuple[int, str]:
         # is not a malformed request.
         return 503, failure.code
     if isinstance(failure, Refused):
-        return 400, "invalid_request"
+        # Its own kind, as MCP names it, so a caller can tell a refused URL from a bad option.
+        return 400, failure.code
     # A launch error has no kind: there is no URL to attach one to.
     kind = getattr(
         failure, "kind", "timeout" if isinstance(failure, TimeoutError) else "launch_failed"
