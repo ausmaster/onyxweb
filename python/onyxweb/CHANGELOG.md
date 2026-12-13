@@ -24,6 +24,9 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
   fails the tab's next fetch or keeps its tab open after a cut.
 - A tab the pool fails to make, ex: under a timezone the browser refuses, no longer leaves its
   page and browser context open.
+- The full engine fetches a site that has no https over http again. Chrome 148 turned its
+  HTTPS-First mode on by itself, so such a fetch failed as `cdp` with
+  `ERR_BLOCKED_BY_CLIENT`, after up to 3 s.
 
 ## [0.3.2] - 2026-11-24
 

@@ -273,6 +273,10 @@ fn build_full_launch(
     // back/forward cache, in a renderer process of its own: a tab grew ~14 MB per fetch. A
     // caller's own `disable-features` joins this rather than replacing it.
     switches.add("disable-features=BackForwardCache");
+    // Chrome turns its HTTPS-First mode on by itself. An http URL whose https attempt fails then
+    // stops on a page that waits for a person to click through. The fetch fails with
+    // `ERR_BLOCKED_BY_CLIENT`. Off, Chrome still tries https first and falls back to http.
+    switches.add("disable-features=HttpsFirstBalancedModeAutoEnable");
     for arg in &cfg.chrome.args {
         switches.add(arg);
     }

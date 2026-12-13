@@ -31,6 +31,8 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
   that tab's later calls.
 - With the onyxweb library that fixes it, a page that asks to stay when it is left no longer
   fails that tab's next call.
+- With the onyxweb library that fixes it, the full engine fetches a site that has no https,
+  where it answered 502 `cdp`.
 - A fetch is named `refused_url` only on the proxy's own record of refusing that fetch's
   address. In 0.1.3 a fetch whose https host was down was named `refused_url` when the proxy
   refused another address meanwhile. Another page's blocked request was enough.
