@@ -2,7 +2,7 @@
 //!
 //! Driven by `Client` on the shared tokio runtime; the sync API releases the GIL around it.
 //! One pooled page per fetch: configure (per-call overrides only), navigate,
-//! capture, reset on error. Pool pages keep their base config + console
+//! capture, replace the tab on error. Pool pages keep their base config + console
 //! listeners across fetches.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -233,9 +233,13 @@ pub async fn capture_page(
     // Set once the page reaches `wait_until`, so a timeout after it — settle,
     // anti-bot wait, post_load_scripts, actions — isn't reported as navigation.
     let reached_lifecycle = std::sync::atomic::AtomicBool::new(false);
+    // Set when the fetch returns at `domcontentloaded` before its page reached `load`. The
+    // navigation is then still open in the tab, and the next one would queue behind it.
+    let left_open = std::sync::atomic::AtomicBool::new(false);
     let fut_result = loop {
         let fut = async {
             reached_lifecycle.store(false, std::sync::atomic::Ordering::Relaxed);
+            left_open.store(false, Ordering::Relaxed);
             // Per-call viewport override (e.g. different size just for this screenshot).
             if let Some((w, h)) = per_shot.viewport {
                 log::trace!(target: "onyxweb::engine", "[{url}] override viewport {w}x{h}");
@@ -379,14 +383,16 @@ pub async fn capture_page(
                             break;
                         }
                     }
+                    // Whether the page reached `load`.
                     match wait_until {
                         // load: DCL-miss fallback.
                         WaitUntil::DomContentLoaded => tokio::select! {
-                            _ = dcl_stream.next() => {}
-                            _ = load_stream.next() => {}
+                            _ = dcl_stream.next() => false,
+                            _ = load_stream.next() => true,
                         },
                         WaitUntil::Load => {
                             let _ = load_stream.next().await;
+                            true
                         }
                     }
                 };
@@ -402,7 +408,7 @@ pub async fn capture_page(
                             });
                         }
                     }
-                    _ = lifecycle => {}
+                    loaded = lifecycle => left_open.store(!loaded, Ordering::Relaxed),
                 }
             }
             log::trace!(
@@ -862,11 +868,15 @@ pub async fn capture_page(
         break attempt;
     };
 
-    // Per-call init script cleanup — runs unconditionally so we never leak
-    // scripts to the next fetch on this pooled tab. An error here is not raised, since it would
-    // mask the original cause. Any undo that fails has the tab replaced, so it ends the undo:
-    // each later call would wait on a tab already due for replacement.
-    let mut undone = true;
+    // A fetch that did not end cleanly has its tab replaced, and undoes nothing. It timed out,
+    // failed, or left its navigation open, and each undo would wait on that navigation. A
+    // replaced tab keeps its browser context, so a session keeps what its pages stored.
+    //
+    // Per-call init script cleanup, so no script leaks to the next fetch on this pooled tab.
+    // An error here is not raised, since it would mask the original cause. Any undo that
+    // fails has the tab replaced, so it ends the undo: each later call would wait on a tab
+    // already due for replacement.
+    let mut undone = matches!(&fut_result, Ok(Ok(_))) && !left_open.load(Ordering::Relaxed);
     for id in &script_ids {
         undone = undone
             && page
@@ -925,14 +935,9 @@ pub async fn capture_page(
         undone = undone && page.execute(size).await.is_ok();
     }
 
-    // On error, reset the page so the next URL on this tab isn't poisoned by
-    // a half-loaded predecessor. A reset that fails means the tab itself is wedged (a stuck
-    // navigation, or a target that died).
-    let settled = undone
-        && (!matches!(&fut_result, Err(_) | Ok(Err(_)))
-            || leave_for_blank(page, RESET_TIMEOUT).await.is_ok());
-    // A tab whose undo or reset failed stays unsettled, so its guard has it replaced.
-    if settled {
+    // A tab whose fetch did not end cleanly, or whose undo failed, stays unsettled, so its
+    // guard has it replaced.
+    if undone {
         unsettled.settled();
     }
 
@@ -1005,11 +1010,6 @@ pub async fn capture_page(
     );
     Ok(result)
 }
-
-/// How long a failed fetch waits for its tab to reset to `about:blank`. A healthy
-/// reset takes about 5 ms; after a stuck navigation it never completes and the tab
-/// is recreated instead (about 23 ms), so a longer wait only delays the error.
-const RESET_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// How long a blank-page hop waits before concluding the tab is holding a navigation the previous
 /// fetch abandoned. A healthy hop takes milliseconds, and concluding wrongly costs one extra blank

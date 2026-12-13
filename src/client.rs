@@ -520,11 +520,11 @@ async fn do_fetch_inner(
 /// flight it is rarely the same one twice. A session is how a caller makes it the same one. When
 /// it ends, the tab goes back as any fetch returns it, its context intact.
 ///
-/// A fetch that fails does not cost the session its tab. The tab is reset to a blank page with
-/// its context intact, so the next fetch still meets what the session's pages stored. A tab the
-/// engine could not undo or reset is made again in the same context, as is one a cancelled
-/// fetch left. The session keeps its place in the pool meanwhile, so no other caller is handed
-/// that context.
+/// A fetch that fails does not cost the session its context. Its tab is made again in the same
+/// context when the fetch failed, timed out, was cancelled, or returned before its page reached
+/// `load`. So is a tab the engine could not undo. The next fetch still meets the session's
+/// cookies and `localStorage`, but not its `sessionStorage` or the page's own memory. The
+/// session keeps its place in the pool meanwhile, so no other caller is handed that context.
 ///
 /// The context ends in 2 cases. A remake that fails costs the session its tab, and its next
 /// fetch leases another; the failing fetch raises, unless its caller cut it. After a config
@@ -547,8 +547,8 @@ impl Session {
     }
 }
 
-/// Fetch on a session's own tab. The tab is leased on first use and kept across failures. Only
-/// a tab the engine could not undo or reset, or one a cancelled fetch left, is made again, in
+/// Fetch on a session's own tab. The tab is leased on first use, and its context is kept across
+/// failures. A tab whose fetch did not end cleanly, or could not be undone, is made again in
 /// place.
 async fn do_session_fetch_inner(
     state: Arc<ClientState>,
@@ -560,7 +560,7 @@ async fn do_session_fetch_inner(
     state
         .guarded(async {
             let mut slot = held.clone().lock_owned().await;
-            // A tab the engine could not undo or reset, or one a cut fetch left, is made again
+            // A tab whose fetch did not end cleanly, or could not be undone, is made again
             // here. The session holds its slot meanwhile, so no other caller can take its context.
             // A task holding the session's lock does it, so a cut here leaves no half-made slot.
             if slot.as_ref().is_some_and(PageGuard::is_poisoned) {

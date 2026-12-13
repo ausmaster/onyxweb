@@ -5,7 +5,17 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 
 ## [Unreleased]
 
+### Changed
+- A fetch that fails, times out, or returns at `domcontentloaded` before its page loaded has
+  its tab made again, in the same browser context, instead of reset to a blank page.
+- In a session, such a fetch keeps the session's cookies and `localStorage`, but its
+  `sessionStorage` is lost.
+
 ### Fixed
+- A fetch that times out returns within its `timeout_ms`. One that set `extra_headers`, `scripts`
+  or `block_urls` returned up to 650 ms later, and any other up to 260 ms later.
+- A fetch after one that returned at `domcontentloaded` no longer meets that page's open
+  navigation, which could change its result or make it time out.
 - A session's tab replaced after a cut, a failed undo or reset is made again in its own
   context, which no other caller meets.
 - A session still loses its context when that remake fails, and at its 1st remake after a

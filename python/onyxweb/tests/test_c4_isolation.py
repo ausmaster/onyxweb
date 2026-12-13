@@ -23,7 +23,8 @@ leaves no tab. The cut page sends no
 request once it is cut. A fetch cut while its tab is being made leaves no tab: the
 pool holds the page targets a fresh client holds, counted on Chrome's DevTools port. A fetch
 cut once its remade tab is sent to it gives the pool back its slot and its permit. A fetch
-whose undo or reset fails has its tab replaced, so the next fetch meets none of its settings.
+whose undo fails, or that ended uncleanly, has its tab replaced, so the next fetch meets none of
+its settings and no navigation it left open.
 A page that asks to stay is left and closed all the same. A tab the pool fails to make
 leaves no page target either.
 """
@@ -79,10 +80,10 @@ _READ = (
 )
 _MUTATE = "document.getElementById('state').textContent = 'MUTATED'; window.__leak = 'pls'"
 # `load` waits for the image, so a fetch at `domcontentloaded` leaves its navigation open.
-_HELD_PAGE = "<html><body><p>held</p><img src='/held.png'></body></html>"
+_HELD_PAGE = f"<html><head>{_NO_ICON}</head><body><p>held</p><img src='/held.png'></body></html>"
 # The same, and 50 ms after `DOMContentLoaded` the page's main thread is busy for 3 s.
 _BUSY_PAGE = (
-    "<html><body><p>busy</p><img src='/held.png'><script>"
+    f"<html><head>{_NO_ICON}</head><body><p>busy</p><img src='/held.png'><script>"
     "addEventListener('DOMContentLoaded', () => setTimeout(() => {"
     " const end = Date.now() + 3000; while (Date.now() < end) {} }, 50))</script></body></html>"
 )
@@ -315,22 +316,6 @@ _SOAK_PICKS = [
 ]
 LEAKS["mixed_soak"] = Leak(tuple(Random(1234).choices(_SOAK_PICKS, k=30)), times_out=False)
 
-# A fetch that returns at `domcontentloaded` hands its tab back with its navigation still open, so
-# the next fetch must clear it. Left open, that navigation commits under the control fetch, which
-# then differs from a fresh client's or loses its page mid-read. With the page's main thread busy
-# too, the next fetch cannot clear it within its 250 ms and times out.
-_OPEN_AFTER_SUCCESS = {
-    "left_open_at_domcontentloaded": pytest.mark.xfail(
-        raises=(AssertionError, OnyxwebError),
-        strict=True,
-        reason="a fetch at domcontentloaded hands its tab on with its navigation open",
-    ),
-    "busy_after_domcontentloaded": pytest.mark.xfail(
-        raises=TimeoutError,
-        strict=True,
-        reason="the next fetch cannot clear a busy page's open navigation within 250 ms",
-    ),
-}
 LEAK_CASES = [
     *(
         pytest.param(
@@ -339,10 +324,7 @@ LEAK_CASES = [
             engine,
             marks=[
                 mark
-                for mark in (
-                    _OPEN_AFTER_SUCCESS.get(name),
-                    _NEEDS_SEAMS if row.fails_undo else None,
-                )
+                for mark in (_NEEDS_SEAMS if row.fails_undo else None,)
                 if mark is not None
             ],
         )
