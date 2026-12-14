@@ -4,7 +4,7 @@
 # Platforms target what `onyxweb-download-chrome` can stage a binary for:
 # linux x86_64 / aarch64, darwin x86_64 / arm64, windows x86_64. Adding a
 # platform requires both a matrix entry here AND a CFT_PLATFORM row in
-# python/onyxweb/onyxweb/download.py.
+# python/onyxweb/src/onyxweb/download.py.
 
 name: CI
 
@@ -33,7 +33,7 @@ jobs:
         run: uv run --no-sync ruff check .
       - name: Mypy strict (onyxweb)
         working-directory: python/onyxweb
-        run: uv run --no-sync mypy onyxweb tests
+        run: uv run --no-sync mypy src/onyxweb tests
       - name: Ruff (onyxweb-server)
         working-directory: python/server
         run: uv run --no-sync ruff check .
@@ -74,7 +74,7 @@ jobs:
             ROOT="$(dirname "$(cargo locate-project --workspace --message-format plain)")"
             RUSTC_WRAPPER= cargo build --release --bin onyxweb_wrapper --no-default-features
             # aarch64 cross-compiles land under target/<triple>/release/.
-            DEST="$ROOT/python/onyxweb/onyxweb/_binaries/linux_${{ matrix.target }}/wrapper"
+            DEST="$ROOT/python/onyxweb/src/onyxweb/_binaries/linux_${{ matrix.target }}/wrapper"
             mkdir -p "$DEST"
             cp "$(find "$ROOT/target" -type f -name onyxweb_wrapper -path '*/release/*' | head -1)" "$DEST/"
       - name: Check the wrapper is in every wheel
@@ -104,8 +104,8 @@ jobs:
       - name: Build and stage onyxweb_wrapper
         run: |
           cargo build --release --bin onyxweb_wrapper --no-default-features
-          mkdir -p python/onyxweb/onyxweb/_binaries/darwin_${{ matrix.target }}/wrapper
-          cp target/release/onyxweb_wrapper python/onyxweb/onyxweb/_binaries/darwin_${{ matrix.target }}/wrapper/
+          mkdir -p python/onyxweb/src/onyxweb/_binaries/darwin_${{ matrix.target }}/wrapper
+          cp target/release/onyxweb_wrapper python/onyxweb/src/onyxweb/_binaries/darwin_${{ matrix.target }}/wrapper/
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
@@ -136,8 +136,8 @@ jobs:
         shell: bash
         run: |
           cargo build --release --bin onyxweb_wrapper --no-default-features
-          mkdir -p python/onyxweb/onyxweb/_binaries/windows_x86_64/wrapper
-          cp target/release/onyxweb_wrapper.exe python/onyxweb/onyxweb/_binaries/windows_x86_64/wrapper/
+          mkdir -p python/onyxweb/src/onyxweb/_binaries/windows_x86_64/wrapper
+          cp target/release/onyxweb_wrapper.exe python/onyxweb/src/onyxweb/_binaries/windows_x86_64/wrapper/
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
