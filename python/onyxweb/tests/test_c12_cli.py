@@ -293,7 +293,7 @@ def test_install_flag_fetches_every_engine_unless_one_is_named(
     assert asked == [{"engine": engine, "force": force}]
 
 
-def test_module_entry_point_runs(tmp_path: Path) -> None:
+def test_module_entry_point_runs() -> None:
     """``python -m onyxweb`` starts, and ``page`` reaches its subcommand."""
     for args, usage in (
         (["--help"], "python -m onyxweb ["),
@@ -304,7 +304,6 @@ def test_module_entry_point_runs(tmp_path: Path) -> None:
             capture_output=True,
             text=True,
             timeout=60,
-            cwd=tmp_path,  # `-m` puts the cwd on sys.path, and the source package has no extension
         )
         assert p.returncode == 0, p.stderr
         assert p.stdout.startswith(f"usage: {usage}")

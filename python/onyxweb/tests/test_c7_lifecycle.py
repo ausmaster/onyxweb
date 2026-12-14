@@ -394,7 +394,6 @@ def test_chrome_found_only_on_path_is_resolved(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         timeout=60,
-        cwd=tmp_path,  # `-c` puts the cwd on sys.path, and the source package has no extension
     )
     said = out.stdout.strip()
     assert said, out.stderr

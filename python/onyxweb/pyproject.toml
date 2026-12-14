@@ -137,8 +137,9 @@ warn_required_dynamic_aliases = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Each worker is its own process with its own Chrome and profile, so tests cannot share a
-# browser. 8 workers at most: each runs up to 8 tabs, and more would crowd a desktop.
-addopts = "-m 'not benchmark' -n auto --maxprocesses 8"
+# browser. 8 workers at most: each runs up to 8 tabs, and more would crowd a desktop. `-rs`
+# names each skipped test and its reason.
+addopts = "-m 'not benchmark' -n auto --maxprocesses 8 -rs"
 asyncio_mode = "auto"
 markers = [
     "benchmark: performance regression tests",
