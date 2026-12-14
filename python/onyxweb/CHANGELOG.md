@@ -5,6 +5,8 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-13
+
 ### Changed
 - A fetch that fails, times out, or returns at `domcontentloaded` before its page loaded has
   its tab made again, in the same browser context, instead of reset to a blank page.
@@ -16,16 +18,16 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
   or `block_urls` returned up to 650 ms later, and any other up to 260 ms later.
 - A fetch after one that returned at `domcontentloaded` no longer meets that page's open
   navigation, which could change its result or make it time out.
-- A session's tab replaced after a cut, a failed undo or reset is made again in its own
-  context, which no other caller meets.
+- A session's tab replaced after a cut, or a fetch that did not end cleanly, is made again
+  in its own context, which no other caller meets.
 - A session still loses its context when that remake fails, and at its 1st remake after a
   config change.
 - An `AsyncClient` fetch cut by its caller no longer hands its `extra_headers`, `scripts` or
   `block_urls` to the tab's next fetch, as 0.2.0 to 0.3.2 did.
 - A fetch whose undo of its own settings fails now has its tab replaced, so the next fetch
   meets none of those settings.
-- A fetch whose undo fails returns without its other undos and its tab reset, which ran on a
-  tab already due for replacement.
+- A fetch whose undo fails returns without its other undos, which ran on a tab already due
+  for replacement.
 - A fetch cut while the pool makes its tab again no longer leaves a browser tab open, or the
   pool a tab short.
 - A `screenshot` with a `viewport` no longer sizes the tab, and the screen it emulates, for the
@@ -221,7 +223,8 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 - `onyxweb --install` keeps the bundled wrapper.
 - A Chrome found only on `PATH` is resolved on Windows.
 
-[Unreleased]: https://github.com/ausmaster/onyxweb/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/ausmaster/onyxweb/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/ausmaster/onyxweb/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/ausmaster/onyxweb/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/ausmaster/onyxweb/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/ausmaster/onyxweb/compare/v0.2.3...v0.3.0
