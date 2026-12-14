@@ -39,6 +39,8 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
   `ERR_BLOCKED_BY_CLIENT`, after up to 3 s.
 - `console_messages` is listed in the order of its timestamps. A console call and an uncaught
   error that arrived together could be listed out of that order.
+- A page that navigates itself as it is read gives the page it landed on. About 1 such read in
+  2,000 failed instead with `cdp` and "Inspected target navigated or closed".
 
 ## [0.3.2] - 2026-11-24
 

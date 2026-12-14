@@ -1390,11 +1390,13 @@ async fn settle_replacement(page: &chromiumoxide::Page) {
 }
 
 /// Whether a read failed because the document it targeted was replaced under it: the page
-/// navigated, so its JavaScript context is gone.
+/// navigated, so its JavaScript context is gone. Chrome words it 3 ways, by the moment the
+/// navigation lands: before the call, during it, or as it answers.
 fn document_replaced(e: &OnyxError) -> bool {
     let msg = e.to_string();
     msg.contains("Cannot find context with specified id")
         || msg.contains("Execution context was destroyed")
+        || msg.contains("Inspected target navigated or closed")
 }
 
 /// True when Turnstile has issued a token — the challenge passed. The token lands
