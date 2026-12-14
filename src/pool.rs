@@ -942,11 +942,14 @@ async fn open_page(
                     })
                     .collect::<Vec<_>>()
                     .join(" ");
+                // Stamped under the lock, so the list keeps the order of its times: the console
+                // and the error listener run as separate tasks.
+                let mut held = cm_cl.lock();
                 let timestamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs_f64())
                     .unwrap_or(0.0);
-                cm_cl.lock().push(ConsoleMessageRs {
+                held.push(ConsoleMessageRs {
                     kind: kind.to_string(),
                     text,
                     timestamp,
@@ -970,11 +973,14 @@ async fn open_page(
                     .as_ref()
                     .and_then(|o| o.description.clone())
                     .unwrap_or_else(|| det.text.clone());
+                // Stamped under the lock, so the list keeps the order of its times: the console
+                // and the error listener run as separate tasks.
+                let mut held = cm_cl.lock();
                 let timestamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs_f64())
                     .unwrap_or(0.0);
-                cm_cl.lock().push(ConsoleMessageRs {
+                held.push(ConsoleMessageRs {
                     kind: "error".to_string(),
                     text,
                     timestamp,

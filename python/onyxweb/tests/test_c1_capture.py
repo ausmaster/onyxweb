@@ -351,6 +351,27 @@ def test_console_level_filters_captured_types(level: str) -> None:
         assert any("m_uncaught" in m.text for m in r.console_messages if m.type == "error")
 
 
+_INTERLEAVED_PAGE = _b64(
+    b"<html><script>for (let i = 0; i < 500; i++) {"
+    b" console.error('e' + i); setTimeout(() => { throw new Error('t' + i); }, 0); }"
+    b"</script></html>"
+)
+
+
+@pytest.mark.parametrize("engine", ["shell", "full"])
+def test_console_order(engine: str) -> None:
+    """Console calls and uncaught errors, interleaved, are listed in the order of their times.
+
+    No existing test fits: ``test_console_level_filters_captured_types`` logs 7 messages, too
+    few for a console call and an uncaught error to arrive at once.
+    """
+    with Client(engine=engine, concurrency=1) as c:
+        r = c.fetch(_INTERLEAVED_PAGE, wait_after_ms=300)
+    stamps = [m.timestamp for m in r.console_messages]
+    assert len(stamps) == 1000
+    assert stamps == sorted(stamps)
+
+
 def test_console_level_invalid_raises_validation_error() -> None:
     from pydantic import ValidationError
 

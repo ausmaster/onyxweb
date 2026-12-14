@@ -37,6 +37,8 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 - The full engine fetches a site that has no https over http again. Chrome 148 turned its
   HTTPS-First mode on by itself, so such a fetch failed as `cdp` with
   `ERR_BLOCKED_BY_CLIENT`, after up to 3 s.
+- `console_messages` is listed in the order of its timestamps. A console call and an uncaught
+  error that arrived together could be listed out of that order.
 
 ## [0.3.2] - 2026-11-24
 
