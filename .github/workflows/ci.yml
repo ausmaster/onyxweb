@@ -174,7 +174,7 @@ jobs:
             extra=$(echo "$files" | grep -E '/(python|tests|\.github)/|/uv\.lock$' || true)
             [ -z "$extra" ] || { echo "$tgz holds files that are not the library:"; echo "$extra" | head -5; exit 1; }
             # What a build needs is still there.
-            for want in Cargo.toml Cargo.lock rust-toolchain.toml src/lib.rs pyproject.toml README.md LICENSE onyxweb/__init__.py; do
+            for want in Cargo.toml Cargo.lock rust-toolchain.toml src/lib.rs pyproject.toml README.md LICENSE src/onyxweb/__init__.py; do
               echo "$files" | grep -q "^[^/]*/$want\$" || { echo "$want is missing from $tgz"; exit 1; }
             done
           done
