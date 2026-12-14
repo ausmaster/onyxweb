@@ -9,6 +9,7 @@ vocabulary.
 
 from __future__ import annotations
 
+import sys  # as a module: mypy reads a platform check only when spelled `sys.platform`
 from asyncio import CancelledError, Lock, Task, create_task, gather, sleep, to_thread
 from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -21,7 +22,7 @@ from os import environ
 from re import compile
 from time import monotonic
 from types import TracebackType
-from typing import Any, Final, Literal, Protocol, Self, TypeVar, cast, overload
+from typing import Any, ClassVar, Final, Literal, Protocol, Self, TypeVar, cast, overload
 from urllib.parse import urlsplit
 
 import onyxweb
@@ -30,10 +31,29 @@ from onyxweb.config import FetchConfig, ScreenshotConfig
 from onyxweb.records import PAGE_BUCKETS
 from pydantic import ValidationError
 
-from onyxweb_server.egress import REFUSED_HEADER, EgressProxy, is_public, resolve_host
+from onyxweb_server.egress import (
+    MAX_CONNECTIONS,
+    REFUSED_HEADER,
+    EgressProxy,
+    Verdict,
+    Verdicts,
+    is_public,
+    resolve_host,
+)
+
+if sys.platform != "win32":  # Windows has no open-file limit to read or raise
+    from resource import RLIM_INFINITY, RLIMIT_NOFILE, getrlimit, setrlimit
 
 DEFAULT_MAX_PAGES: Final = 50  # pages held before the least recently used is dropped
 CLIENT_CONCURRENCY: Final = 4  # tabs per engine
+# A full-engine tab held up to 64 connections at once, measured on Chrome 148. A shell tab held 32.
+PLACES_PER_TAB: Final = 64  # places a core gives its egress proxy for each tab
+SOCKETS_PER_PLACE: Final = 2  # a place can hold the browser's socket and the origin's
+# Each engine has its own tabs. While a full-engine tab holds its 64 places, the 32 connections
+# of a shell tab wait for one, and a waiting connection holds 1 socket.
+WAITING_PER_TAB: Final = 32  # connections that can wait for a place, for each tab
+# With all of 256 places held, the process had 573 files open: 61 that no place accounts for.
+SPARE_FILES: Final = 256  # open files left for the rest of the process
 ENGINES: Final = ("shell", "full")
 MAX_WAIT_MS: Final = 30_000  # longest settle a caller may ask of one fetch
 MIN_TIMEOUT_MS: Final = 100  # shortest navigation budget a caller may ask for
@@ -80,6 +100,71 @@ class RefusedSession(Refused):
     """A session the core will not open: the cap is reached, or the id is not usable."""
 
     code = "refused_session"
+
+
+class EgressFull(Refused):
+    """The egress proxy had no place for the fetch's own connection, and none it could free."""
+
+    code = "egress_full"
+
+
+class OpenFileLimit(OSError):
+    """The process may open fewer files than the places of its egress proxy need."""
+
+    # What is wrong, from `allowed` and `needed`; a subclass names another fault
+    _fault: ClassVar[str] = "this process may open {allowed} (RLIMIT_NOFILE)"
+    _limit: ClassVar[str] = "that limit"  # the limit the remedy raises
+
+    def __init__(
+        self, places: int, needed: int, allowed: int, *, alone: int | None, per_tab: bool
+    ) -> None:
+        """Say what `places` need, what the process may open, and each way out that works.
+
+        Args:
+            places: How many connections the egress proxy serves at once.
+            needed: The open files they need.
+            allowed: The limit the process has now: the hard limit, or the soft limit whose
+                raise the system refused.
+            alone: The open files 1 tab needs, when fewer tabs cannot help; else None. They
+                cannot help at 1 tab, the floor, where `alone` is `needed`. Nor can they when
+                1 tab needs more than the hard limit, the most the process may raise its own
+                limit to.
+            per_tab: Whether the places follow the tabs, as for a proxy the core builds itself.
+        """
+        out: str
+        if alone == needed:  # 1 tab: the need is already what 1 tab needs
+            out = f"raise {self._limit}."
+        elif alone is not None:
+            out = f"raise {self._limit}, since 1 tab alone needs {alone} open files."
+        elif per_tab:
+            out = (
+                f"raise {self._limit}, or lower ONYXWEB_SERVER_CONCURRENCY: each tab over "
+                f"{MAX_CONNECTIONS // PLACES_PER_TAB} takes "
+                f"{PLACES_PER_TAB * SOCKETS_PER_PLACE + WAITING_PER_TAB} open files, and each of "
+                f"the first {MAX_CONNECTIONS // PLACES_PER_TAB} takes {WAITING_PER_TAB}."
+            )
+        else:
+            out = f"raise {self._limit}, or lower ONYXWEB_SERVER_CONCURRENCY."
+        fault = self._fault.format(allowed=allowed, needed=needed)
+        super().__init__(
+            f"the egress proxy's {places} places need {needed} open files, and {fault}; {out}"
+        )
+
+
+class RaiseRefused(OpenFileLimit):
+    """The system refused to raise the process's open-file limit to what the places need.
+
+    The refusal comes from a cap of the system's own, below the hard limit, that no call reads:
+    on macOS, ``kern.maxfilesperproc``. The error the raise returned is the ``__cause__``. Its
+    text is the system call's error, so it need not name that cap.
+    """
+
+    # The fault: the core asked for the raise, and the system said no
+    _fault: ClassVar[str] = (
+        "the system refused to raise this process's limit (RLIMIT_NOFILE) from {allowed} to "
+        "{needed}"
+    )
+    _limit: ClassVar[str] = "the system's cap on open files per process"  # the cap that said no
 
 
 # CoreConfig field -> (environment variable, smallest allowed value).
@@ -576,28 +661,51 @@ class ClientPool:
 
 
 class _EgressWatch:
-    """Whether the egress proxy refused a navigation since this watch was taken.
+    """What the egress proxy did to the navigations of a fetch, while the watch is open.
 
-    A refused plain-HTTP navigation comes back as the proxy's own marked 403; a refused HTTPS
-    one only as a tunnel failure, which any broken connection also gives, so that counts only
-    when the proxy has refused something in the meantime.
+    The proxy answers a plain-HTTP request it refuses, or has no place for, with a page of its
+    own that carries its verdict in `REFUSED_HEADER`. An origin can send the same header. An
+    HTTPS navigation the proxy stops comes back only as a tunnel failure. A host that is down
+    gives the same failure, and the browser does not say which host of a redirect failed. So a
+    fetch is named for a verdict only on the proxy's own record.
+
+    The record is of that verdict, given to the fetch's host and port while the watch was open.
+    It is the fetch's own set of verdicts, so no other page can push it out.
     """
 
-    def __init__(self, proxy: EgressProxy | None) -> None:
-        self._proxy = proxy
-        self._before = proxy.refusals if proxy is not None else 0
+    _verdicts: Verdicts | None
 
-    def refused(self, item: object) -> bool:
-        """Whether the proxy refused the navigation behind `item`, a result or an error."""
+    def __init__(self, proxy: EgressProxy | None, urls: Iterable[str]) -> None:
+        self._verdicts = None if proxy is None else proxy.verdicts(list(urls))
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._verdicts is not None:
+            self._verdicts.close()
+
+    def gave(self, verdict: Verdict, url: str, item: object) -> bool:
+        """Tell whether the proxy gave `verdict` to the navigation behind `item`.
+
+        Args:
+            verdict: ``refused`` (a private address) or ``full`` (no place).
+            url: The URL that was fetched.
+            item: What the fetch came back as, a result or an error.
+        """
+        if (verdicts := self._verdicts) is None:
+            return False
         if isinstance(item, FetchResult):
             item = item.html
         if isinstance(item, RenderResult):
-            return item.headers.get(REFUSED_HEADER) == "refused"
+            # The proxy's own page comes back from the address it gave the verdict for.
+            return item.headers.get(REFUSED_HEADER) == verdict and verdicts.gave(
+                verdict, item.final_url
+            )
         return (
             isinstance(item, onyxweb.OnyxwebError)
-            and self._proxy is not None
-            and self._proxy.refusals > self._before
             and "ERR_TUNNEL_CONNECTION_FAILED" in str(item)
+            and verdicts.gave(verdict, url)
         )
 
     @staticmethod
@@ -606,6 +714,15 @@ class _EgressWatch:
         return RefusedUrl(
             f"fetching {_where(url)} led the browser to a private or internal address; "
             "only public addresses are fetched."
+        )
+
+    @staticmethod
+    def fullness(url: str) -> EgressFull:
+        """Build the failure to raise for a navigation the proxy had no place for."""
+        return EgressFull(
+            f"the egress proxy had no place for {_where(url)}: every connection it serves was "
+            "held, and none had been silent long enough to close; fetch fewer pages at once, "
+            "or try again."
         )
 
 
@@ -762,6 +879,10 @@ class ServerCore:
     ) -> None:
         """Build a core with an empty page store and no browser yet.
 
+        With its egress proxy on, a core changes the process it runs in. It raises that
+        process's soft open-file limit (`RLIMIT_NOFILE`) to what the proxy's places need, when
+        the limit is lower, and logs the raise.
+
         Args:
             make_client: Builds the browser client for an engine; each is built on first use.
                 Default: a real client with the limits of `config`.
@@ -771,7 +892,15 @@ class ServerCore:
             max_pages: Pages held before the least recently used goes; overrides `config`.
             config: The limits. Default: `CoreConfig.from_env()`.
             egress: The proxy the default browser clients are pointed at. Default: a public-only
-                one when `config.egress` is on. A `make_client` of your own is not proxied.
+                one when `config.egress` is on, with `PLACES_PER_TAB` places for each tab of
+                `config.concurrency`, and never fewer than `MAX_CONNECTIONS`. A `make_client` of
+                your own is not proxied.
+                Its `evict_floor_s` is raised to `config.max_timeout_ms` when that is longer.
+
+        Raises:
+            OpenFileLimit: If the process may open fewer files than the proxy's places need. It is
+                a `RaiseRefused` when the system refused to raise the limit, and that refusal
+                is its `__cause__`.
         """
         config = config or CoreConfig.from_env()
         if max_pages is not None:
@@ -781,9 +910,55 @@ class ServerCore:
         self._failures: Counter[str] = Counter()  # by cause, as `_Call` names it
         self._guard = url_guard
         self._store = PageStore(config.max_pages, config.max_store_bytes)
+        # A proxy the core builds follows its tabs; one the caller passes keeps its places.
+        per_tab = egress is None
         if egress is None and config.egress and make_client is None:
-            egress = EgressProxy()
+            # Never fewer places than a bare proxy has, which 0.1.3 gave at any tab count.
+            egress = EgressProxy(places=max(MAX_CONNECTIONS, PLACES_PER_TAB * config.concurrency))
         self._egress = egress if make_client is None else None
+        if self._egress is not None:
+            # The proxy closes a silent tunnel to make room, and a tunnel waiting on a slow answer
+            # is silent. None may be closed while a fetch can still wait on it. So the floor is
+            # at least the longest navigation budget a caller may ask for.
+            self._egress.evict_floor_s = max(
+                self._egress.evict_floor_s, config.max_timeout_ms / 1000
+            )
+        if self._egress is not None and sys.platform != "win32":  # Windows has no file limit
+            # Make room among the process's open files before the proxy's first connection. A
+            # proxy short of files fails its connections one by one, with nothing to say why.
+            # A place can hold 2 sockets, a connection waiting for one holds 1, and
+            # `SPARE_FILES` stay free for the rest of the process.
+            places = self._egress.places
+            needed = places * SOCKETS_PER_PLACE + config.concurrency * WAITING_PER_TAB + SPARE_FILES
+            soft, hard = getrlimit(RLIMIT_NOFILE)
+            log.debug(
+                f"{places} egress places: {needed} open files needed, soft limit {soft}, "
+                f"hard limit {hard}"
+            )
+            # Raise a soft limit below the need. "No limit" is -1 before Python 3.15 and the
+            # largest number from then on, so it is asked for by name before either is compared.
+            if soft != RLIM_INFINITY and soft < needed:
+                # Name what 1 tab needs when fewer tabs cannot help: at 1 tab, the floor, or
+                # under a hard limit below it. A refused raise fails at a cap of the system's own
+                # under the hard limit (on macOS, `kern.maxfilesperproc`), and no call reads it.
+                one_tab = max(MAX_CONNECTIONS, PLACES_PER_TAB) if per_tab else places
+                least = one_tab * SOCKETS_PER_PLACE + WAITING_PER_TAB + SPARE_FILES
+                alone = (
+                    least
+                    if config.concurrency == 1 or (hard != RLIM_INFINITY and hard < least)
+                    else None
+                )
+                # Refuse to start under a hard limit below the need
+                if hard != RLIM_INFINITY and hard < needed:
+                    raise OpenFileLimit(places, needed, hard, alone=alone, per_tab=per_tab)
+                # Ask for the raise, which that cap may still refuse
+                try:
+                    setrlimit(RLIMIT_NOFILE, (needed, hard))
+                except (OSError, ValueError) as err:
+                    raise RaiseRefused(places, needed, soft, alone=alone, per_tab=per_tab) from err
+                log.info(
+                    f"raised the open-file limit from {soft} to {needed} for {places} egress places"
+                )
         self._pool = ClientPool(make_client, config, self._egress)
         self._retries = 0
         # Session id -> the tab it holds. A session leases a tab from the pool for as long as it
@@ -913,7 +1088,7 @@ class ServerCore:
             url: The URL to fetch; the guard refuses anything that is not public http(s).
             options: What the caller may ask of the fetch; see `FetchOptions`.
             select: Names in `VIEWS` to answer with instead of the page, as `Selected`. The
-                `ALWAYS` views come with any selection, so an empty one is the verdict alone.
+                `ALWAYS` views come with any selection, so an empty one is those 3 alone.
             session: An id of the caller's own. Naming one fetches on that session's tab, which
                 carries what the first fetch left in it — a cookie, a `localStorage` entry — so a
                 link whose next step depends on the page above it can be followed. It leases a tab
@@ -1030,23 +1205,31 @@ class ServerCore:
                     f"{self._config.max_batch} (ONYXWEB_SERVER_MAX_BATCH)."
                 )
 
-            def verdict(url: str) -> Refused | None:
-                """The refusal this URL earns, or None; a caller's guard may raise any Refused."""
+            def screen(url: str) -> Refused | None:
+                """Return the refusal this URL earns, or None; a caller's guard may raise any."""
                 try:
                     self._guard(url)
                 except Refused as refusal:
                     return refusal
                 return None
 
-            watch = _EgressWatch(self._egress)
-            verdicts = await gather(*(to_thread(verdict, url) for url in urls))
-            allowed = [url for url, refusal in zip(urls, verdicts, strict=True) if refusal is None]
-            fetched = await self._batch(allowed, options, wanted, held, session) if allowed else []
-            pending = iter(fetched)
-            results: list[RenderResult | Exception] = []
-            for url, refusal in zip(urls, verdicts, strict=True):
-                item = refusal if refusal is not None else next(pending)
-                results.append(watch.refusal(url) if watch.refused(item) else item)
+            with _EgressWatch(self._egress, urls) as watch:
+                screened = await gather(*(to_thread(screen, url) for url in urls))
+                allowed = [
+                    url for url, refusal in zip(urls, screened, strict=True) if refusal is None
+                ]
+                fetched = (
+                    await self._batch(allowed, options, wanted, held, session) if allowed else []
+                )
+                pending = iter(fetched)
+                results: list[RenderResult | Exception] = []
+                for url, refusal in zip(urls, screened, strict=True):
+                    item = refusal if refusal is not None else next(pending)
+                    if watch.gave("full", url, item):
+                        item = watch.fullness(url)
+                    results.append(
+                        watch.refusal(url) if watch.gave("refused", url, item) else item
+                    )
             if views is None:
                 return call.done(results)
             return call.done(await to_thread(_select_each, results, views))
@@ -1104,27 +1287,31 @@ class ServerCore:
         retried, since a fetch is idempotent but a timeout would only repeat. `retry=False` is for
         a session fetch, whose tab cannot come back: a replacement tab has none of the state the
         session was holding, so a retry could answer a page that looks right and is not.
-        A navigation the egress proxy refused (a redirect, or a start URL on a private address)
-        is `RefusedUrl`.
+        A navigation the egress proxy refused is `RefusedUrl`: a start URL on a private address,
+        or a plain-http redirect to one. One it had no place for is `EgressFull`.
         """
         await to_thread(self._guard, url)
-        watch = _EgressWatch(self._egress)
-        try:
-            client = await self._pool.get(options.engine)
+        with _EgressWatch(self._egress, [url]) as watch:
             try:
-                result = await do(client)
-            except onyxweb.ChromeExitedError:
-                if not retry:
-                    raise
-                self._retries += 1
-                result = await do(await self._pool.get(options.engine))
-        except onyxweb.OnyxwebError as err:
-            if watch.refused(err):
-                raise watch.refusal(url) from err
-            raise
-        if watch.refused(result):
-            raise watch.refusal(url)
-        return result
+                client = await self._pool.get(options.engine)
+                try:
+                    result = await do(client)
+                except onyxweb.ChromeExitedError:
+                    if not retry:
+                        raise
+                    self._retries += 1
+                    result = await do(await self._pool.get(options.engine))
+            except onyxweb.OnyxwebError as err:
+                if watch.gave("full", url, err):
+                    raise watch.fullness(url) from err
+                if watch.gave("refused", url, err):
+                    raise watch.refusal(url) from err
+                raise
+            if watch.gave("full", url, result):
+                raise watch.fullness(url)
+            if watch.gave("refused", url, result):
+                raise watch.refusal(url)
+            return result
 
     async def _session_fetch(
         self, sid: str, held: _HeldSession, url: str, options: FetchOptions, wanted: dict[str, Any]
@@ -1179,7 +1366,8 @@ class ServerCore:
         return self._pool.health()
 
     def stats(self) -> dict[str, Any]:
-        """Counters since the server started, and what the store holds now."""
+        """Return the counters since the server started, and what the store and the proxy hold."""
+        egress = self._egress
         return {
             "requests": self._requests,
             "failures": dict(self._failures),
@@ -1187,7 +1375,12 @@ class ServerCore:
             "restarts": self._pool.restarts,
             "held_pages": len(self._store),
             "held_bytes": self._store.held_bytes,
-            "egress_refusals": self._egress.refusals if self._egress is not None else 0,
+            "egress_refusals": egress.refusals if egress is not None else 0,
+            "egress_places": egress.places if egress is not None else 0,
+            "egress_held": egress.held if egress is not None else 0,
+            "egress_waiting": egress.waiting if egress is not None else 0,
+            "egress_evictions": egress.evictions if egress is not None else 0,
+            "egress_turned_away": egress.turned_away if egress is not None else 0,
             "sessions": self.session_count(),
             "max_sessions": self._config.max_sessions,
         }

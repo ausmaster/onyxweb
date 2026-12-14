@@ -44,6 +44,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Cargo clippy (test seams)
+        run: cargo clippy --workspace --all-targets --features test-seams -- -D warnings
 
   linux:
     runs-on: ubuntu-22.04
@@ -61,7 +63,8 @@ jobs:
         with:
           target: ${{ matrix.target }}
           working-directory: python/onyxweb
-          args: --release --out ../../dist --find-interpreter
+          # The suite's fault injectors; publish.yml builds the release wheels without them.
+          args: --release --out ../../dist --find-interpreter --features test-seams
           manylinux: "2_28"
           sccache: true
           # Built in the wheel's manylinux container, so the glibc baselines match.
@@ -216,6 +219,9 @@ jobs:
       # bare `pytest` keeps the source package out of sys.path, so the installed wheel is tested.
       - name: Run the onyxweb suite
         working-directory: python/onyxweb
+        # The wheel above holds the fault injectors; a row that needs one fails without them.
+        env:
+          REQUIRE_TEST_SEAMS: "1"
         run: pytest
       - name: Run the onyxweb-server suite
         working-directory: python/server

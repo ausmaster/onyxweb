@@ -58,15 +58,16 @@ def data_url() -> DataUrl:
 
 
 @pytest.fixture
-def refused_url() -> str:
-    """A URL on a closed local port: its navigation reaches Chrome and fails there.
+def refused_url() -> Iterator[str]:
+    """Give a URL on a closed local port, whose navigation reaches Chrome and fails there.
 
     Port 1 won't do — Chrome refuses it as unsafe before connecting.
+    The port stays bound, and never listens, for as long as the test runs. A connection to it
+    is refused, and no other test worker's server can take it meanwhile.
     """
     with socket() as sock:
         sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    return f"http://127.0.0.1:{port}/"
+        yield f"http://127.0.0.1:{sock.getsockname()[1]}/"
 
 
 # One page carrying every bucket category, shared by the bucket / view / search /

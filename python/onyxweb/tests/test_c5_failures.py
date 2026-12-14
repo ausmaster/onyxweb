@@ -34,7 +34,7 @@ from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
 
 TIMEOUT_MS = 700  # per-fetch timeout for the timing-out causes
-SLACK_S = 0.75  # past the timeout, for the reset and error path
+SLACK_S = 0.3  # past the timeout, for the error path
 FAST_S = 1.0  # a cause that fails before navigating, or a healthy recovery fetch
 REFUSED = "{refused}"  # stands in for the refused_url fixture
 
@@ -119,6 +119,15 @@ FAILURES: dict[str, Failure] = {
         ("{url}", "load", str(TIMEOUT_MS)),
         within_s=TIMEOUT_MS / 1000 + SLACK_S,
         kwargs=_STUCK,
+    ),
+    # Its header undo would wait for the stuck response, so the tab is replaced instead.
+    "navigation_stuck_with_headers": Failure(
+        "/slow",
+        TimeoutError,
+        "navigation_timeout",
+        ("{url}", "load", str(TIMEOUT_MS)),
+        within_s=TIMEOUT_MS / 1000 + SLACK_S,
+        kwargs={**_STUCK, "extra_headers": {"X-Stuck": "1"}},
     ),
     # Loaded, but a post-load script outlives the timeout on a healthy tab.
     "post_load_script_stalls": Failure(

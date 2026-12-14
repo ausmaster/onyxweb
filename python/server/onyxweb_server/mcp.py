@@ -430,10 +430,10 @@ class _Tools:
         else:
             page = await self._core.fetch(url, options)
         page_id = self._core.hold(page)
-        verdict = ""
+        flagged = ""
         if page.anti_bot is not None:
             state = "resolved" if page.anti_bot.resolved else "unresolved"
-            verdict = (
+            flagged = (
                 f"\nanti-bot: {page.anti_bot.vendor or 'unknown'} {page.anti_bot.kind}, {state}"
             )
         thin = ""
@@ -451,7 +451,7 @@ class _Tools:
             image = None
         # Above the label is the server's own words. The URL and the title are the page's.
         text = (
-            f"id: {page_id}\nstatus: {page.status_code}{verdict}{thin}\n{UNTRUSTED}\n"
+            f"id: {page_id}\nstatus: {page.status_code}{flagged}{thin}\n{UNTRUSTED}\n"
             f"url: {page.final_url}\ntitle: {page.title or '(none)'}\n{page.overview()!r}\n"
             f"Next: query(queries=[...], id={page_id}) to answer questions; page_text(id) for the "
             "page in order; find for an exact string, a regex or a bucket; read(id, bucket, index) "
@@ -772,6 +772,10 @@ def build_server(
 
     Returns:
         The server, not yet running.
+
+    Raises:
+        OpenFileLimit: If the process may open fewer files than the egress proxy's places
+            need, as `ServerCore` raises it.
     """
     core = ServerCore(make_client, url_guard=url_guard, max_pages=max_pages)
 

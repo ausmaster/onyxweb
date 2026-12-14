@@ -16,6 +16,8 @@ mod hash;
 mod pool;
 mod result;
 mod runtime;
+#[cfg(feature = "test-seams")]
+mod seams;
 
 use client::Client;
 use dom::{Buckets, Dom, Element};
@@ -48,6 +50,12 @@ fn init_logger() {
 #[pyfunction]
 fn _error_kinds() -> Vec<&'static str> {
     error::ALL_KINDS.to_vec()
+}
+
+/// How many blank hops found a navigation an earlier fetch left open, since the process started.
+#[pyfunction]
+fn _cleared_navigations() -> u64 {
+    engine::CLEARED_NAVIGATIONS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Change Rust-side log level at runtime. Called from Python's
@@ -100,5 +108,8 @@ fn onyxweb_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_function(wrap_pyfunction!(_set_rust_log_level, m)?)?;
     m.add_function(wrap_pyfunction!(_error_kinds, m)?)?;
+    m.add_function(wrap_pyfunction!(_cleared_navigations, m)?)?;
+    #[cfg(feature = "test-seams")]
+    seams::register(m)?;
     Ok(())
 }

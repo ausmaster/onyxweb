@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "onyxweb"
-version = "0.3.2"
+version = "0.3.3"
 description = "Fast URL → fully-rendered HTML + optional screenshot for Python, powered by Chromium via CDP"
 readme = "../../README.md"
 requires-python = ">=3.11"
@@ -73,6 +73,7 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
     "pytest-httpserver>=1.1",
+    "pytest-xdist>=3.6",
     "ruff>=0.6",
     "mypy>=1.11",
     # Parity oracle for the Rust-side header/body hashes (BBOT uses mmh3).
@@ -132,7 +133,9 @@ warn_required_dynamic_aliases = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not benchmark'"
+# Each worker is its own process with its own Chrome and profile, so tests cannot share a
+# browser. 8 workers at most: each runs up to 8 tabs, and more would crowd a desktop.
+addopts = "-m 'not benchmark' -n auto --maxprocesses 8"
 asyncio_mode = "auto"
 markers = [
     "benchmark: performance regression tests",
