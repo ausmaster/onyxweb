@@ -36,6 +36,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
+from itertools import count
 from json import dumps, load
 from os import environ
 from random import Random
@@ -538,10 +539,21 @@ def test_cut_page(server: HTTPServer, stalled: Event, beaconed: Event, engine: E
     assert run(scenario()) == (True, False)
 
 
+# Each test worker draws DevTools ports from 1000 of its own, below the ports the system hands
+# out, so no other worker or listener takes one between the check and Chrome's own bind.
+_PORTS = count(20_000 + 1_000 * int(environ.get("PYTEST_XDIST_WORKER", "gw0").removeprefix("gw")))
+
+
 def _free_port() -> int:
-    with socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
+    """Pick a port for Chrome's DevTools that no other test worker picks."""
+    for port in _PORTS:
+        with socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:  # a process outside the suite holds it
+                continue
+            return port
+    raise AssertionError("unreachable: the counter never ends")
 
 
 def _page_targets(port: int) -> set[str]:
