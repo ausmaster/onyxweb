@@ -325,7 +325,7 @@ pub async fn capture_page(
                 // Name the stage, never the URL: `current_url` is whatever the tab last showed,
                 // which on a shared pool is another caller's page, query string and all.
                 log::trace!(target: "onyxweb::engine", "[{url}] stage=reset-from");
-                leave_for_blank(page, BLANK_GRACE).await?;
+                leave_for_blank(page).await?;
                 // The blank page ran the tab's init scripts; what they logged isn't this page's.
                 guard.console_messages().lock().clear();
             }
@@ -1014,7 +1014,8 @@ pub async fn capture_page(
 /// How long a blank-page hop waits before concluding the tab is holding a navigation the previous
 /// fetch abandoned. A healthy hop takes milliseconds, and concluding wrongly costs one extra blank
 /// navigation rather than a failure, so this stays short: an abandoned navigation would otherwise
-/// cost a whole second of the caller's budget before recovery starts.
+/// cost a whole second of the caller's budget before recovery starts. A page slow to leave, one
+/// whose `pagehide` holds its thread, also passes it, so the clearing has no limit of its own.
 const BLANK_GRACE: Duration = Duration::from_millis(250);
 
 /// How many blank hops found the tab holding a navigation an earlier fetch left open, since the
@@ -1034,8 +1035,10 @@ pub static CLEARED_NAVIGATIONS: AtomicU64 = AtomicU64::new(0);
 /// takes both steps: stopping the load settles one that never answered, and a blank page committed
 /// from inside the document releases the slot where a `Page.navigate` cannot, because the queue is
 /// what is blocked. The hop then runs. A tab with nothing outstanding never reaches this branch.
-async fn leave_for_blank(page: &Page, grace: Duration) -> Result<()> {
-    match tokio::time::timeout(grace, page.goto("about:blank")).await {
+/// The clearing waits within the fetch's own budget. A page still leaving answers once it has
+/// left. A tab that never clears runs that budget out, and is replaced.
+async fn leave_for_blank(page: &Page) -> Result<()> {
+    match tokio::time::timeout(BLANK_GRACE, page.goto("about:blank")).await {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(e)) => Err(OnyxError::from(e)),
         Err(_) => {
@@ -1044,18 +1047,12 @@ async fn leave_for_blank(page: &Page, grace: Duration) -> Result<()> {
                 target: "onyxweb::engine",
                 "blank hop queued behind an abandoned navigation; clearing it"
             );
-            let clearing = async {
-                let _ = page.execute(StopLoadingParams::default()).await;
-                let _ = page.evaluate("location.replace('about:blank')").await;
-                page.goto("about:blank").await
-            };
-            match tokio::time::timeout(grace, clearing).await {
-                Ok(Ok(_)) => Ok(()),
-                Ok(Err(e)) => Err(OnyxError::from(e)),
-                Err(_) => Err(OnyxError::Timeout(format!(
-                    "the tab's previous navigation could not be cleared within {grace:?}"
-                ))),
-            }
+            let _ = page.execute(StopLoadingParams::default()).await;
+            let _ = page.evaluate("location.replace('about:blank')").await;
+            page.goto("about:blank")
+                .await
+                .map(drop)
+                .map_err(OnyxError::from)
         }
     }
 }

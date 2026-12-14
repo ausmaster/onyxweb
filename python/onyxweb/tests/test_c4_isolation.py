@@ -99,6 +99,12 @@ _GUARDED_PAGE = (
     "addEventListener('beforeunload', e => { e.preventDefault(); e.returnValue = ''; })"
     "</script></body></html>"
 )
+# Holds its thread for 1 s as it is left, past the blank hop's 250 ms, as a page sending a
+# beacon from `pagehide` can.
+_SLOW_TO_LEAVE_PAGE = (
+    f"<html><head>{_NO_ICON}</head><body>slow<script>addEventListener('pagehide', () => {{"
+    " const end = Date.now() + 1000; while (Date.now() < end) {} });</script></body></html>"
+)
 TIMEOUT_MS = 400  # earlier fetch's budget when it must time out
 SLOW_S = 1.0  # the slow page, past TIMEOUT_MS plus the tab reset
 HELD_S = 1.5  # how long the held image takes, past the control fetch
@@ -637,6 +643,20 @@ def test_failed_remake(server: HTTPServer, engine: Engine) -> None:
         client.update_config(timezone=None)
         client.fetch(server.url_for("/elsewhere"))
         assert len(run(_settled_targets(port))) == len(before)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_page_slow_to_leave(server: HTTPServer, engine: Engine) -> None:
+    """A page slow to leave delays the next fetch on its tab, and fails none.
+
+    No existing test fits: every other page here leaves its tab at once.
+    """
+    server.expect_request("/slow_to_leave").respond_with_data(
+        _SLOW_TO_LEAVE_PAGE, content_type="text/html"
+    )
+    with Client(concurrency=1, engine=engine) as client:
+        client.fetch(server.url_for("/slow_to_leave"))
+        assert "left" in client.fetch(server.url_for("/elsewhere"))
 
 
 @pytest.mark.parametrize("engine", ENGINES)

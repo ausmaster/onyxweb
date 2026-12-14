@@ -41,6 +41,10 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
   error that arrived together could be listed out of that order.
 - A page that navigates itself as it is read gives the page it landed on. About 1 such read in
   2,000 failed instead with `cdp` and "Inspected target navigated or closed".
+- A page that is slow to leave, such as one whose `pagehide` handler holds its thread, no longer
+  fails the next fetch on its tab. That fetch waits for the page to leave, within its own
+  `timeout_ms`. It failed after 500 ms with "the tab's previous navigation could not be cleared
+  within 250ms", also when a loaded machine slowed a healthy tab.
 
 ## [0.3.2] - 2026-11-24
 

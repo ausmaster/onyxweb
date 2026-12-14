@@ -38,6 +38,8 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
   where it answered 502 `cdp`.
 - With the onyxweb library that fixes it, a call that times out answers within its
   `timeout_ms`. One with `headers` took up to 650 ms longer.
+- With the onyxweb library that fixes it, a call after a page slow to leave its tab no longer
+  fails as `timeout` after 500 ms.
 - A fetch is named `refused_url` only on the proxy's own record of refusing that fetch's
   address. In 0.1.3 a fetch whose https host was down was named `refused_url` when the proxy
   refused another address meanwhile. Another page's blocked request was enough.
