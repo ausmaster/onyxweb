@@ -1375,15 +1375,21 @@ print("root-handlers", len(logging.getLogger().handlers))
 """
 
 
-def test_importing_onyxweb_leaves_the_hosts_logging_alone() -> None:
+def test_importing_onyxweb_leaves_the_hosts_logging_alone(tmp_path: Path) -> None:
     """A library configures only its own logger, so the host's setup still works after the import.
 
     ``basicConfig`` does nothing once the root logger has a handler, so an import that installs one
     silently takes the host's logging with it: the host's own lines then arrive in onyxweb's format,
-    or not at all. What it pins happens at import, so it runs in its own interpreter.
+    or not at all. What it pins happens at import, so it runs in its own interpreter. It runs in
+    an empty directory: `-c` puts the working directory first on the path, and the package's
+    own directory has no extension when the suite tests an installed wheel.
     """
     done = run_process(
-        [executable, "-c", _LOGGING_HOST_PROBE], capture_output=True, text=True, timeout=120
+        [executable, "-c", _LOGGING_HOST_PROBE],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=tmp_path,
     )
     assert done.returncode == 0, done.stderr
     assert "host:host line" in done.stderr, f"the host's logging was taken: {done.stderr!r}"
@@ -1401,14 +1407,18 @@ print("root-handlers", len(logging.getLogger().handlers))
 """
 
 
-def test_onyxweb_log_asks_for_onyxweb_lines_and_leaves_root_alone() -> None:
-    """``ONYXWEB_LOG`` asks for onyxweb's lines, through its own handler, never the host's root."""
+def test_onyxweb_log_asks_for_onyxweb_lines_and_leaves_root_alone(tmp_path: Path) -> None:
+    """``ONYXWEB_LOG`` asks for onyxweb's lines, through its own handler, never the host's root.
+
+    It runs in an empty directory, as the test above does, and for the same reason.
+    """
     done = run_process(
         [executable, "-c", _LOGGING_ENV_PROBE],
         capture_output=True,
         text=True,
         timeout=120,
         env={**environ, "ONYXWEB_LOG": "info"},
+        cwd=tmp_path,
     )
     assert done.returncode == 0, done.stderr
     assert "onyxweb line" in done.stderr, f"ONYXWEB_LOG did not reach stderr: {done.stderr!r}"
