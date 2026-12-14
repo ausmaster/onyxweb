@@ -2,6 +2,92 @@
 
 All notable changes to onyxweb-server. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+- The egress proxy has 64 places for each tab of `ONYXWEB_SERVER_CONCURRENCY`, and never fewer
+  than 256 places. That is 256 places from 1 tab to 4 tabs, as 0.1.3 had at any count, and 640
+  places at 10 tabs. A full-engine tab held up to 64 connections at once (measured on Chrome
+  148), so a server with more than 4 tabs filled them.
+- **Breaking:** At start the server raises its soft open-file limit (`RLIMIT_NOFILE`) to what
+  its places need, when the limit is lower. It needs 2 open files for each place, 32 open
+  files for each tab and 256 open files more. That is 800 open files at 1 tab, 896 open files
+  at 4 tabs and 1856 open files at 10 tabs. Under a hard limit below that, `onyxweb-server`
+  exits 1 and names the limit. When the system refuses the raise, it exits 1, names the
+  system's cap as the limit to raise, and prints the error the raise returned.
+
+  Either way, it names `ONYXWEB_SERVER_CONCURRENCY` as a way out only from 2 tabs up. It does so
+  only when 1 tab (800 open files) fits under the hard limit. A `ServerCore` raises `OpenFileLimit`
+  (an `OSError`) in both cases. On Windows, which has no such limit, nothing is checked.
+- **Breaking:** Over HTTP, a refused URL is a 400 of kind `refused_url`, and a refused option a
+  400 of kind `refused_option`. 0.1.3 named both `invalid_request`, so the cause was lost; MCP
+  and a batch's `stats` already used these names.
+- **Breaking:** A redirect over https to a private address fails as `cdp` (a 502), where 0.1.3
+  named it `refused_url` (a 400). The browser reports a failed tunnel there, and not which host
+  it was for. The address is not reached either way. A private start URL, and a plain-http
+  redirect to a private address, are `refused_url` as before.
+
+### Fixed
+- With the onyxweb library that fixes it, an MCP `fetch` its client cancels no longer hands
+  its `headers` to that tab's next call.
+- With the onyxweb library that fixes it, a `screenshot` with a `viewport` no longer sizes
+  that tab's later calls.
+- With the onyxweb library that fixes it, a page that asks to stay when it is left no longer
+  fails that tab's next call.
+- With the onyxweb library that fixes it, the full engine fetches a site that has no https,
+  where it answered 502 `cdp`.
+- With the onyxweb library that fixes it, a call that times out answers within its
+  `timeout_ms`. One with `headers` took up to 650 ms longer.
+- With the onyxweb library that fixes it, a call after a page slow to leave its tab no longer
+  fails as `timeout` after 500 ms.
+- A fetch is named `refused_url` only on the proxy's own record of refusing that fetch's
+  address. In 0.1.3 a fetch whose https host was down was named `refused_url` when the proxy
+  refused another address meanwhile. Another page's blocked request was enough.
+- A full egress proxy no longer leaves a connection waiting without limit, which a busy server
+  showed as `navigation_timeout` on fast pages. A connection that finds no place free closes
+  the tunnel silent longest, and the freed place goes to the connection that has waited longest.
+- The proxy keeps each tunnel until it has been silent for `ONYXWEB_SERVER_MAX_TIMEOUT_MS` (60 s
+  by default), and never for less than 30 s. That covers a fetch's wait for its page. It does
+  not cover the settle that follows (`wait_ms`, up to 30 s). A tunnel silent through all of
+  that can be closed on a full proxy.
+- The wait for a place is bounded at 10 s. The proxy then answers `503` marked
+  `X-Onyxweb-Egress: full`, and logs `egress full: turned away host:port`. A page's own request
+  that is turned away fails alone, and the page loads without it.
+- A page whose origin sends `X-Onyxweb-Egress: refused` is no longer reported as `refused_url`.
+  The server asks the proxy whether it gave that verdict for that host. A page that only carries
+  the header comes back as the page.
+- `EgressProxy.aclose()` ends every connection the proxy is serving and closes each of their
+  sockets, also behind a peer that is not reading. From Python 3.12 such a peer kept `aclose()`
+  from returning. A connection accepted as `aclose()` is called is closed unserved. A connection
+  asyncio accepted and never hands over stays open until it is garbage collected.
+- An https URL that writes an IP address another way is named for the proxy's verdict too. The
+  proxy writes the address as the browser sends it, on both sides. That covers an IPv6 address
+  in full (`[2606:4700:4700:0:0:0:0:1111]`), and an IPv4 address in short, octal, hex or
+  1-number form (`1.1`, `1.1.1.01`, `0x1.0x1.0x1.0x1`, `16843009`).
+- The proxy's 503 text and the `egress_full` message each say the cause and the way out in 1
+  sentence.
+
+### Added
+- `RaiseRefused`, a subclass of `OpenFileLimit`: what a `ServerCore` raises when the system
+  refuses to raise its open-file limit. Its `__cause__` is the error the raise returned.
+- `egress_full`: what a fetch fails as when a full proxy turned its own connection away. It is a
+  503 over HTTP, the failure in the URL's place in a batch, and a tool error over MCP. The
+  README lists the fetches a full proxy stops without that name.
+- `/health` shows what the proxy's places are doing: `egress_places`, `egress_held`,
+  `egress_waiting`, `egress_evictions` and `egress_turned_away`.
+- `EgressProxy(places=, evict_floor_s=, place_wait_s=)` set its 3 numbers, which are attributes
+  of the same names. `held`, `waiting`, `evictions` and `turned_away` read its state. A
+  `ServerCore` raises its proxy's `evict_floor_s` to its longest navigation budget.
+- `EgressProxy.verdicts(urls)` opens a set of the verdicts the proxy gives while a fetch of
+  `urls` runs. `Verdicts.gave(verdict, url)` asks it whether the proxy refused (`refused`) or
+  turned away (`full`) a connection for that URL's host and port. A set keeps every verdict for
+  its own URLs, and the last 1024 the proxy gave for other targets. So no page can push out
+  another fetch's verdict for its own URL. A page can push out a verdict for a redirect's
+  target, by having the proxy refuse more than 1024 targets while that fetch runs.
+- The proxy keeps each verdict once for all open sets, so a verdict costs 1 write however many
+  fetches are in flight. `EgressProxy.watching` counts the sets open now. A closed set answers
+  no, and a set dropped unclosed is let go as it is collected.
+
 ## [0.1.3] - 2026-11-24
 
 ### Changed

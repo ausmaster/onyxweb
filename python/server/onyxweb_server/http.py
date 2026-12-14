@@ -1,13 +1,14 @@
 """The HTTP front-end: one route per browser operation, whole pages on the wire.
 
 A program calling this wants the page, not a digest of it. ``POST /fetch`` answers with
-`RenderResult.snapshot()` as JSON, and ``RenderResult.load`` rebuilds the page from it; given
-``select``, it answers with just the views of the page named there instead (`Selected`), with
-the final URL, status and anti-bot verdict always among them. ``POST /screenshot`` answers with
-the image itself. ``POST /fetch_all`` answers with one JSON object holding both, the image as
-base64. ``POST /batch`` answers with one line of JSON per URL, in the order given, each a
-snapshot, a selection, or that URL's own failure. JSON is compressed with zstd when the caller
-accepts it. The server holds nothing between requests.
+`RenderResult.snapshot()` as JSON, and ``RenderResult.load`` rebuilds the page from it. Given
+``select``, it answers with the views of the page named there instead (`Selected`), with the
+final URL, status and `anti_bot` flag always among them.
+
+``POST /screenshot`` answers with the image itself. ``POST /fetch_all`` answers with one JSON
+object holding both, the image as base64. ``POST /batch`` answers with one line of JSON per URL,
+in the order given, each a snapshot, a selection, or that URL's own failure. JSON is compressed
+with zstd when the caller accepts it. The server holds nothing between requests.
 
 Every route goes through `ServerCore`, so the URL guard and the ceilings apply as they do for
 MCP. A request model lists every field its route accepts and forbids the rest, and the fields
@@ -48,6 +49,7 @@ except ImportError as ie:
 from onyxweb import OnyxwebError, RenderResult
 
 from onyxweb_server.core import (
+    EgressFull,
     FetchOptions,
     Refused,
     RefusedSession,
@@ -162,12 +164,14 @@ def _problem(failure: BaseException) -> tuple[int, str]:
     """The status and kind a failure is answered with, in a response or in a batch's line."""
     if isinstance(failure, TooLarge):
         return 413, "too_large"
-    if isinstance(failure, RefusedSession):
-        # The server cannot open another session now; closing one, or waiting out the idle TTL,
-        # is the caller's way in, so this is not a malformed request.
+    if isinstance(failure, RefusedSession | EgressFull):
+        # The server cannot do this now: every session, or every place in the egress proxy, is
+        # taken. Closing a session, or fetching less at once, is the caller's way in, so this
+        # is not a malformed request.
         return 503, failure.code
     if isinstance(failure, Refused):
-        return 400, "invalid_request"
+        # Its own kind, as MCP names it, so a caller can tell a refused URL from a bad option.
+        return 400, failure.code
     # A launch error has no kind: there is no URL to attach one to.
     kind = getattr(
         failure, "kind", "timeout" if isinstance(failure, TimeoutError) else "launch_failed"
@@ -240,6 +244,10 @@ def build_app(core: ServerCore | None = None, token: str | None = None) -> FastA
         core: The core every route serves through.
         token: The bearer token every route but ``/health`` requires. Default: the value of
             ``ONYXWEB_SERVER_TOKEN``; none set, or an empty one, leaves the routes open.
+
+    Raises:
+        OpenFileLimit: If no `core` is given and the process may open fewer files than the
+            egress proxy's places need, as `ServerCore` raises it.
     """
     core = core or ServerCore()
     token = environ.get(TOKEN_VAR) if token is None else token

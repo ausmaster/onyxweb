@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "onyxweb"
-version = "0.3.2"
+version = "0.3.3"
 description = "Fast URL → fully-rendered HTML + optional screenshot for Python, powered by Chromium via CDP"
 readme = "../../README.md"
 requires-python = ">=3.11"
@@ -56,6 +56,9 @@ cache-keys = [
 ]
 
 [tool.maturin]
+# The package sits in `src/`, out of the directory the suite and tools run from, so nothing
+# there imports the source package in place of the installed one.
+python-source = "src"
 manifest-path = "../../Cargo.toml"
 module-name = "onyxweb._onyxweb"
 features = ["pyo3/extension-module"]
@@ -73,6 +76,7 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
     "pytest-httpserver>=1.1",
+    "pytest-xdist>=3.6",
     "ruff>=0.6",
     "mypy>=1.11",
     # Parity oracle for the Rust-side header/body hashes (BBOT uses mmh3).
@@ -88,7 +92,7 @@ bench = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-# The package sits at the project root; keeping it out of `src` classifies it as third-party in tests.
+# Ruff's default `src` holds `src/`; leaving it empty classifies the package as third-party in tests.
 src = []
 
 [tool.ruff.lint]
@@ -110,8 +114,8 @@ convention = "google"
 # Tests get assert-style summaries; not full Google blocks.
 "tests/*" = ["D"]
 # Private modules: relax requirement on per-symbol docstrings.
-"onyxweb/_logging.py" = ["D102", "D103", "D107"]
-"onyxweb/download.py" = ["D103"]
+"src/onyxweb/_logging.py" = ["D102", "D103", "D107"]
+"src/onyxweb/download.py" = ["D103"]
 
 [tool.ruff.lint.isort]
 # Coalesce `from X import a as b, c as d` onto one block — keeps PEP 484
@@ -132,7 +136,10 @@ warn_required_dynamic_aliases = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not benchmark'"
+# Each worker is its own process with its own Chrome and profile, so tests cannot share a
+# browser. 8 workers at most: each runs up to 8 tabs, and more would crowd a desktop. `-rs`
+# names each skipped test and its reason.
+addopts = "-m 'not benchmark' -n auto --maxprocesses 8 -rs"
 asyncio_mode = "auto"
 markers = [
     "benchmark: performance regression tests",

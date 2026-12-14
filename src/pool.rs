@@ -32,7 +32,7 @@ use chromiumoxide::cdp::browser_protocol::target::{
 use chromiumoxide::{Browser, Page};
 use futures::StreamExt;
 use parking_lot::{Mutex, RwLock};
-use tokio::sync::{OwnedSemaphorePermit, RwLock as BrowserLock, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, RwLock as BrowserLock, Semaphore, oneshot};
 
 use crate::config::{CaptureConsoleLevel, ClientConfigRs, UserAgentMetadataRs};
 use crate::error::{OnyxError, Result};
@@ -44,7 +44,7 @@ const DEFAULT_ISOLATED_WORLD_NAME: &str = "util";
 
 /// Added to the viewport height for `screen.height`, approximating a real
 /// desktop's title bar + tabs + toolbar (Linux Chrome, roughly).
-pub(crate) const SCREEN_CHROME_PADDING_PX: i64 = 74;
+const SCREEN_CHROME_PADDING_PX: i64 = 74;
 
 /// Forces `attachShadow` open + serializable so shadow content is walkable and
 /// `getHTML()` will serialize it. `serializable` is the load-bearing half —
@@ -347,55 +347,96 @@ impl PagePool {
             .lock()
             .pop()
             .expect("semaphore permitted but pool is empty");
-        // Drops back as an empty slot unless disarmed: an error or a cancelled future must not
-        // leave a permit without a tab.
-        let mut lost = LostSlot(Some(self));
         let generation = self.generation.load(Ordering::Acquire);
-        let pooled = match slot {
-            Some(p) if !p.poisoned.load(Ordering::Acquire) && p.generation == generation => p,
-            stale => {
-                log::debug!(target: "onyxweb::pool", "recreating pooled tab (missing, poisoned or stale config)");
-                // Two reasons to replace a tab, and they differ. A poisoned page is a wedged
-                // renderer: the tab's browser context is still good, and its storage is what a
-                // session's state lives in, so the new page goes into the same one. A stale config
-                // may have changed what the context is made of — the proxy is per-context — so that
-                // context is disposed with it.
-                let mut keep = None;
-                if let Some(p) = stale {
-                    let _ = tokio::time::timeout(Duration::from_secs(5), p.page.close()).await;
-                    if p.generation == generation {
-                        keep = Some(p.browser_context_id);
-                    } else {
-                        let _ = self
-                            .browser
-                            .read()
-                            .await
-                            .dispose_browser_context(p.browser_context_id)
-                            .await;
-                    }
+        let guard = match slot {
+            Some(p) if !p.poisoned.load(Ordering::Acquire) && p.generation == generation => {
+                PageGuard {
+                    page: Some(p),
+                    pool: self.clone(),
+                    _permit: permit,
                 }
-                let base = self.config.read().clone();
-                create_pooled_page(&self.browser, &base, generation, keep).await?
             }
+            stale => self.recreate(stale, generation, permit).await?,
         };
-        lost.0 = None;
-        pooled.start_fetch();
+        guard.start_fetch();
         log::trace!(
             target: "onyxweb::pool",
             "acquired page (waited {:?}, pool available={})",
             t0.elapsed(),
             self.sem.available_permits()
         );
-        Ok(PageGuard {
-            page: Some(pooled),
-            pool: self.clone(),
-            _permit: permit,
-        })
+        Ok(guard)
     }
 
-    fn return_page(&self, p: PooledPage) {
-        self.pages.lock().push(Some(p));
-        log::trace!(target: "onyxweb::pool", "page returned to pool");
+    /// Makes a slot's tab again in a task of its own, which keeps the slot and its permit in a
+    /// guard. The task sends that guard to the caller. A caller cut before it reads the guard
+    /// drops it, and the guard gives the tab back to the pool.
+    async fn recreate(
+        self: &Arc<Self>,
+        stale: Option<PooledPage>,
+        generation: u64,
+        permit: OwnedSemaphorePermit,
+    ) -> Result<PageGuard> {
+        let (made, taken) = oneshot::channel();
+        let pool = self.clone();
+        tokio::spawn(async move {
+            // Empty, the guard gives its slot back empty, so a failed remake leaves no permit
+            // without a slot.
+            let mut guard = PageGuard {
+                page: None,
+                pool: pool.clone(),
+                _permit: permit,
+            };
+            match pool.remake(stale, generation).await {
+                Ok(p) => {
+                    guard.page = Some(p);
+                    if made.send(Ok(guard)).is_ok() {
+                        #[cfg(feature = "test-seams")]
+                        crate::seams::handover_sent();
+                    }
+                }
+                Err(e) => {
+                    drop(guard);
+                    let _ = made.send(Err(e));
+                }
+            }
+        });
+        #[cfg(feature = "test-seams")]
+        crate::seams::hold_if_asked().await;
+        taken
+            .await
+            .map_err(|e| OnyxError::Internal(format!("tab recreate: {e}")))?
+    }
+
+    /// Close a slot's old tab, if it has one, and make the one that replaces it.
+    async fn remake(&self, stale: Option<PooledPage>, generation: u64) -> Result<PooledPage> {
+        log::debug!(target: "onyxweb::pool", "recreating pooled tab (missing, poisoned or stale config)");
+        // Two reasons to replace a tab, and they differ. A poisoned page is a wedged
+        // renderer: the tab's browser context is still good, and its storage is what a
+        // session's state lives in, so the new page goes into the same one. A stale config
+        // may have changed what the context is made of — the proxy is per-context — so that
+        // context is disposed with it.
+        let mut keep = None;
+        if let Some(p) = stale {
+            let _ = tokio::time::timeout(CLOSE_WAIT, p.page.close()).await;
+            if p.generation == generation {
+                keep = Some(p.browser_context_id);
+            } else {
+                let _ = self
+                    .browser
+                    .read()
+                    .await
+                    .dispose_browser_context(p.browser_context_id)
+                    .await;
+            }
+        }
+        let base = self.config.read().clone();
+        create_pooled_page(&self.browser, &base, generation, keep).await
+    }
+
+    fn return_slot(&self, slot: Option<PooledPage>) {
+        self.pages.lock().push(slot);
+        log::trace!(target: "onyxweb::pool", "slot returned to pool");
     }
 
     /// Close every page in the pool. Call before dropping the Browser so we
@@ -416,13 +457,30 @@ impl PagePool {
     }
 }
 
-/// Pushes an empty slot back to its pool when dropped while armed.
-struct LostSlot<'a>(Option<&'a PagePool>);
+/// Longest a tab's close is waited for. A healthy close takes milliseconds; a tab that does
+/// not answer is left to the browser's own shutdown.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
-impl Drop for LostSlot<'_> {
+/// Held by a fetch while it changes its tab. A fetch cut by its caller drops it before
+/// `settled`, as does an error before the fetch's undo, or an undo that failed. It then marks
+/// the tab for replacement, so no later fetch is handed it, and asks the browser to close it.
+pub struct Unsettled<'a>(Option<&'a PageGuard>);
+
+impl Unsettled<'_> {
+    /// The fetch undid what it set, so the tab goes back as it is.
+    pub fn settled(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Unsettled<'_> {
     fn drop(&mut self) {
-        if let Some(pool) = self.0 {
-            pool.pages.lock().push(None);
+        if let Some(guard) = self.0 {
+            guard.mark_poisoned();
+            let page = guard.page().clone();
+            crate::runtime::shared().spawn(async move {
+                let _ = tokio::time::timeout(CLOSE_WAIT, page.close()).await;
+            });
         }
     }
 }
@@ -446,6 +504,11 @@ impl PageGuard {
         self.page.as_ref().expect("guard drained").start_fetch();
     }
 
+    /// Start changing this tab: until `settled` is called, the tab is replaced, not reused.
+    pub fn unsettled(&self) -> Unsettled<'_> {
+        Unsettled(Some(self))
+    }
+
     /// Flag this tab as unusable so `acquire()` recreates it before reuse.
     pub fn mark_poisoned(&self) {
         self.page
@@ -456,12 +519,19 @@ impl PageGuard {
     }
 
     /// Whether this tab has been flagged unusable, so what it holds is about to be thrown away.
+    /// A guard whose remake panicked holds no tab, and counts as one to make again.
     pub fn is_poisoned(&self) -> bool {
         self.page
             .as_ref()
-            .expect("guard drained")
-            .poisoned
-            .load(Ordering::Acquire)
+            .is_none_or(|p| p.poisoned.load(Ordering::Acquire))
+    }
+
+    /// Make this guard's tab again, in its browser context, keeping the guard's slot and permit.
+    pub async fn remake(&mut self) -> Result<()> {
+        let generation = self.pool.generation.load(Ordering::Acquire);
+        let stale = self.page.take();
+        self.page = Some(self.pool.remake(stale, generation).await?);
+        Ok(())
     }
 
     /// True when chromiumoxide owns this tab's Fetch domain for proxy auth;
@@ -576,10 +646,10 @@ impl PageGuard {
 }
 
 impl Drop for PageGuard {
+    /// Gives the slot back before the permit drops, so no caller meets an empty pool. An empty
+    /// guard gives its slot back empty, and `acquire` makes its tab again.
     fn drop(&mut self) {
-        if let Some(p) = self.page.take() {
-            self.pool.return_page(p);
-        }
+        self.pool.return_slot(self.page.take());
     }
 }
 
@@ -591,14 +661,33 @@ fn accept_language_for(locale: &str) -> String {
     }
 }
 
-/// Create one page, apply base config, wire up persistent listeners.
+/// The device metrics a tab of `base` emulates at `width` × `height`.
+///
+/// The screen is sized too: Chrome's defaults to 800×600, so a taller viewport alone leaves
+/// `screen.height` below `innerHeight`, which no real desktop shows.
+pub(crate) fn metrics(
+    base: &ClientConfigRs,
+    width: u32,
+    height: u32,
+) -> SetDeviceMetricsOverrideParams {
+    SetDeviceMetricsOverrideParams::builder()
+        .width(i64::from(width))
+        .height(i64::from(height))
+        .device_scale_factor(base.viewport.device_scale_factor)
+        .mobile(base.viewport.mobile)
+        .screen_width(i64::from(width))
+        .screen_height(i64::from(height) + SCREEN_CHROME_PADDING_PX)
+        .build()
+        .expect("SetDeviceMetricsOverrideParams: every required field is set")
+}
+
+/// Create one tab: its browser context, unless `keep` names one, and its page.
 async fn create_pooled_page(
     browser: &BrowserLock<Browser>,
     base: &ClientConfigRs,
     generation: u64,
     keep: Option<BrowserContextId>,
 ) -> Result<PooledPage> {
-    let t0 = std::time::Instant::now();
     // Each tab gets its own browser context so cookies/storage are isolated
     // per-tab (no cross-fetch poisoning, no concurrent clobbering) and so the
     // proxy is per-context (creds stripped — Chrome ignores them here; supplied
@@ -623,6 +712,24 @@ async fn create_pooled_page(
             .await
             .map_err(OnyxError::from)?,
     };
+    let made = open_page(browser, base, generation, &browser_context_id, proxy_creds).await;
+    // A tab that fails half-made is closed with its context, whose id no caller then holds.
+    if made.is_err() {
+        let browser = browser.read().await;
+        let _ = browser.dispose_browser_context(browser_context_id).await;
+    }
+    made
+}
+
+/// Open a tab's page in its context, apply base config, wire up persistent listeners.
+async fn open_page(
+    browser: &BrowserLock<Browser>,
+    base: &ClientConfigRs,
+    generation: u64,
+    browser_context_id: &BrowserContextId,
+    proxy_creds: Option<(String, String)>,
+) -> Result<PooledPage> {
+    let t0 = std::time::Instant::now();
     let mut target = CreateTargetParams::new("about:blank");
     target.browser_context_id = Some(browser_context_id.clone());
     let page = browser
@@ -633,20 +740,8 @@ async fn create_pooled_page(
         .map_err(OnyxError::from)?;
     log::trace!(target: "onyxweb::pool", "new_page in {:?}", t0.elapsed());
 
-    // Chrome's screen also defaults to 800×600; without an override a taller
-    // viewport alone leaves screen.height < innerHeight — no real desktop is that.
-    page.execute(
-        SetDeviceMetricsOverrideParams::builder()
-            .width(base.viewport.width as i64)
-            .height(base.viewport.height as i64)
-            .device_scale_factor(base.viewport.device_scale_factor)
-            .mobile(base.viewport.mobile)
-            .screen_width(base.viewport.width as i64)
-            .screen_height(base.viewport.height as i64 + SCREEN_CHROME_PADDING_PX)
-            .build()
-            .map_err(|e| OnyxError::Cdp(format!("metrics: {e}")))?,
-    )
-    .await?;
+    page.execute(metrics(base, base.viewport.width, base.viewport.height))
+        .await?;
 
     // A bare `locale` or `user_agent_metadata` still needs a `user_agent` for
     // this CDP call; read Chrome's own rather than leaving it blank.
@@ -794,7 +889,7 @@ async fn create_pooled_page(
             EventResponseReceivedExtraInfo, ResourceType,
         };
         use chromiumoxide::cdp::browser_protocol::page::{
-            EventJavascriptDialogOpening, HandleJavaScriptDialogParams,
+            DialogType, EventJavascriptDialogOpening, HandleJavaScriptDialogParams,
         };
         use chromiumoxide::cdp::js_protocol::runtime::{
             ConsoleApiCalledType, EventConsoleApiCalled, EventExceptionThrown,
@@ -847,11 +942,14 @@ async fn create_pooled_page(
                     })
                     .collect::<Vec<_>>()
                     .join(" ");
+                // Stamped under the lock, so the list keeps the order of its times: the console
+                // and the error listener run as separate tasks.
+                let mut held = cm_cl.lock();
                 let timestamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs_f64())
                     .unwrap_or(0.0);
-                cm_cl.lock().push(ConsoleMessageRs {
+                held.push(ConsoleMessageRs {
                     kind: kind.to_string(),
                     text,
                     timestamp,
@@ -875,11 +973,14 @@ async fn create_pooled_page(
                     .as_ref()
                     .and_then(|o| o.description.clone())
                     .unwrap_or_else(|| det.text.clone());
+                // Stamped under the lock, so the list keeps the order of its times: the console
+                // and the error listener run as separate tasks.
+                let mut held = cm_cl.lock();
                 let timestamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs_f64())
                     .unwrap_or(0.0);
-                cm_cl.lock().push(ConsoleMessageRs {
+                held.push(ConsoleMessageRs {
                     kind: "error".to_string(),
                     text,
                     timestamp,
@@ -1076,21 +1177,22 @@ async fn create_pooled_page(
             }
         });
 
-        // Page.javascriptDialogOpening — auto-dismiss native dialogs
-        // (alert/confirm/prompt/beforeunload). Without this, any page
-        // that calls these blocks the lifecycle event waiting for a UI
-        // dismissal that never comes. Mirrors Playwright/Selenium defaults.
+        // Page.javascriptDialogOpening — answer every native dialog, or a page that opens one
+        // blocks the lifecycle event, waiting for a person who never comes. An alert, confirm
+        // or prompt is dismissed, as Playwright and Selenium do. A page that asks to stay is
+        // left anyway. The navigation or close it asks about is the pool's own; refused, it
+        // keeps the tab on that page, or open.
         let page_for_dialogs = page.clone();
         let mut dialog_stream = page
             .event_listener::<EventJavascriptDialogOpening>()
             .await
             .map_err(OnyxError::from)?;
         tokio::spawn(async move {
-            while let Some(_evt) = dialog_stream.next().await {
+            while let Some(evt) = dialog_stream.next().await {
                 let _ = page_for_dialogs
                     .execute(
                         HandleJavaScriptDialogParams::builder()
-                            .accept(false)
+                            .accept(evt.r#type == DialogType::Beforeunload)
                             .build()
                             .expect("HandleJavaScriptDialogParams: accept is set"),
                     )
@@ -1112,7 +1214,7 @@ async fn create_pooled_page(
 
     Ok(PooledPage {
         page,
-        browser_context_id,
+        browser_context_id: browser_context_id.clone(),
         console_messages,
         response,
         current_url,

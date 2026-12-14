@@ -15,7 +15,8 @@ and the presets, which are bundles of flat kwargs. The tables:
   on tabs that already exist.
 - ``MERGE``: a per-fetch setting overrides (headers) or adds to (blocks, scripts)
   the client's, and a ``Referer`` travels as the navigation referrer.
-- ``PROXIES``: the proxy carries the page, authenticates, and moves at runtime.
+- ``PROXIES``: the proxy carries the page, authenticates, and moves at runtime. A site with
+  no https, reached through a proxy, is fetched over http on either engine.
 - ``LOGGING``: ``ONYXWEB_LOG`` and ``set_log_level`` speak for the ``onyxweb`` logger alone, and
   importing onyxweb leaves the host's own logging setup untouched.
 """
@@ -1196,7 +1197,9 @@ class ProxyState:
     """What one local forward proxy demanded and relayed."""
 
     credentials: tuple[str, str] | None  # the Basic credentials it demands, if any
+    page: bytes | None = None  # served for every plain-http request instead of relaying it
     forwarded: list[str] = field(default_factory=list)  # absolute URIs it relayed
+    tunnels: list[str] = field(default_factory=list)  # hosts of the https tunnels it refused
     lock: Lock = field(default_factory=Lock)
 
 
@@ -1223,12 +1226,20 @@ def _proxy_handler(state: ProxyState) -> type[BaseHTTPRequestHandler]:
                     return
             with state.lock:
                 state.forwarded.append(self.path)
+            if state.page is not None:
+                self._reply(200, state.page, {"Content-Type": "text/html"})
+                return
             try:
                 with urlopen(self.path, timeout=5) as upstream:  # noqa: S310
                     content_type = upstream.headers.get("Content-Type", "text/html")
                     self._reply(upstream.status, upstream.read(), {"Content-Type": content_type})
             except OSError:
                 self._reply(502, b"", {})
+
+        def do_CONNECT(self) -> None:
+            with state.lock:
+                state.tunnels.append(self.path.rsplit(":", 1)[0])
+            self._reply(502, b"", {})
 
     return Proxy
 
@@ -1325,6 +1336,32 @@ def test_proxy(
             else:
                 assert "PROXIED_OK" not in r
                 assert not any(carried.values())
+
+
+_PLAIN_HOST = "onyxweb-plain-http.com"  # a public name: Chrome never upgrades loopback or `.test`
+
+
+@pytest.mark.parametrize("engine", ["shell", "full"])
+def test_http_only_site(engine: str) -> None:
+    """A site with no https is fetched over http, through a proxy that refuses every tunnel.
+
+    Full Chrome tries an http URL over https first, and falls back to http when that fails. Its
+    own HTTPS-First mode would instead stop on a page that waits for a person to click
+    through, which a fetch reports as a failure.
+    No existing test fits: ``test_proxy`` serves loopback pages, which Chrome never upgrades.
+    """
+    state = ProxyState(None, page=b"<html><body>PLAIN_OK</body></html>")
+    proxy = ThreadingHTTPServer(("127.0.0.1", 0), _proxy_handler(state))
+    Thread(target=proxy.serve_forever, daemon=True).start()
+    try:
+        address = f"http://127.0.0.1:{proxy.server_address[1]}"
+        with Client(concurrency=1, engine=engine, proxy=address) as c:
+            r = c.fetch(f"http://{_PLAIN_HOST}/")
+    finally:
+        proxy.shutdown()
+    assert (r.status_code, r.final_url, "PLAIN_OK" in r) == (200, f"http://{_PLAIN_HOST}/", True)
+    # Full Chrome still asks for https first; the shell never does.
+    assert (_PLAIN_HOST in state.tunnels) == (engine == "full"), state.tunnels
 
 
 _LOGGING_HOST_PROBE = """

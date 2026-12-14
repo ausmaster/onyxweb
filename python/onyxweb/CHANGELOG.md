@@ -3,6 +3,51 @@
 All notable changes to onyxweb. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Releases before this file are listed under [GitHub tags](https://github.com/ausmaster/onyxweb/tags).
 
+## [Unreleased]
+
+## [0.3.3] - 2026-12-13
+
+### Changed
+- A fetch that fails, times out, or returns at `domcontentloaded` before its page loaded has
+  its tab made again, in the same browser context, instead of reset to a blank page.
+- In a session, such a fetch keeps the session's cookies and `localStorage`, but its
+  `sessionStorage` is lost.
+
+### Fixed
+- A fetch that times out returns within its `timeout_ms`. One that set `extra_headers`, `scripts`
+  or `block_urls` returned up to 650 ms later, and any other up to 260 ms later.
+- A fetch after one that returned at `domcontentloaded` no longer meets that page's open
+  navigation, which could change its result or make it time out.
+- A session's tab replaced after a cut, or a fetch that did not end cleanly, is made again
+  in its own context, which no other caller meets.
+- A session still loses its context when that remake fails, and at its 1st remake after a
+  config change.
+- An `AsyncClient` fetch cut by its caller no longer hands its `extra_headers`, `scripts` or
+  `block_urls` to the tab's next fetch, as 0.2.0 to 0.3.2 did.
+- A fetch whose undo of its own settings fails now has its tab replaced, so the next fetch
+  meets none of those settings.
+- A fetch whose undo fails returns without its other undos, which ran on a tab already due
+  for replacement.
+- A fetch cut while the pool makes its tab again no longer leaves a browser tab open, or the
+  pool a tab short.
+- A `screenshot` with a `viewport` no longer sizes the tab, and the screen it emulates, for the
+  fetches after it.
+- A page that asks to stay when it is left, once a click gave it user activation, no longer
+  fails the tab's next fetch or keeps its tab open after a cut.
+- A tab the pool fails to make, ex: under a timezone the browser refuses, no longer leaves its
+  page and browser context open.
+- The full engine fetches a site that has no https over http again. Chrome 148 turned its
+  HTTPS-First mode on by itself, so such a fetch failed as `cdp` with
+  `ERR_BLOCKED_BY_CLIENT`, after up to 3 s.
+- `console_messages` is listed in the order of its timestamps. A console call and an uncaught
+  error that arrived together could be listed out of that order.
+- A page that navigates itself as it is read gives the page it landed on. About 1 such read in
+  2,000 failed instead with `cdp` and "Inspected target navigated or closed".
+- A page that is slow to leave, such as one whose `pagehide` handler holds its thread, no longer
+  fails the next fetch on its tab. That fetch waits for the page to leave, within its own
+  `timeout_ms`. It failed after 500 ms with "the tab's previous navigation could not be cleared
+  within 250ms", also when a loaded machine slowed a healthy tab.
+
 ## [0.3.2] - 2026-11-24
 
 ### Added
@@ -178,7 +223,8 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 - `onyxweb --install` keeps the bundled wrapper.
 - A Chrome found only on `PATH` is resolved on Windows.
 
-[Unreleased]: https://github.com/ausmaster/onyxweb/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/ausmaster/onyxweb/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/ausmaster/onyxweb/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/ausmaster/onyxweb/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/ausmaster/onyxweb/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/ausmaster/onyxweb/compare/v0.2.3...v0.3.0

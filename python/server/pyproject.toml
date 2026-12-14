@@ -47,6 +47,7 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
     "pytest-httpserver>=1.1",
+    "pytest-xdist>=3.6",
     "ruff>=0.6",
     "mypy>=1.11",
     # The MCP and HTTP front-ends the tests drive.
@@ -81,9 +82,6 @@ convention = "google"
 # Tests get assert-style summaries; not full Google blocks.
 "tests/*" = ["D"]
 
-[tool.ruff.lint.isort]
-combine-as-imports = true
-
 [tool.mypy]
 python_version = "3.11"
 strict = true
@@ -97,4 +95,8 @@ warn_required_dynamic_aliases = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Each worker is its own process with its own Chrome and profile, so tests cannot share a
+# browser. 8 workers at most: each runs up to 8 tabs, and more would crowd a desktop. `-rs`
+# names each skipped test and its reason.
+addopts = "-n auto --maxprocesses 8 -rs"
 asyncio_mode = "auto"

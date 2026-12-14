@@ -18,7 +18,7 @@ onyxweb-server http --port 8000              # binds 127.0.0.1
 | `POST /fetch_all` | `{"snapshot": {...}, "image": "<base64>", "format": "png"}`: the page and its image from one visit |
 | `POST /batch` | NDJSON in the order given, one line per URL: `{"url", "snapshot"}`, `{"url", "page"}` with `select`, or `{"url", "error"}` for a URL that failed. With `session`, its URLs run in turn on that one tab |
 | `POST /session/close` | `{"session": "<id>"}` → `{"closed": true}`, or `{"closed": false}` when no such session was open. Gives the tab back; see [Sessions](#sessions) |
-| `GET /health` | `{"status": "ok", "engines": {"full": true}, "stats": {...}}`: each engine built so far and whether its Chrome is alive, plus counters (requests, failures by kind, retries, restarts, pages held, egress refusals) |
+| `GET /health` | `{"status": "ok", "engines": {"full": true}, "stats": {...}}`: each engine built so far and whether its Chrome is alive. `stats` counts requests, failures by kind, retries, restarts, pages held and egress refusals, and shows the egress proxy's places (`egress_*`) |
 
 Every body is a JSON object sent with `Content-Type: application/json`. A route accepts the fields below and refuses any other by name:
 
@@ -29,7 +29,17 @@ Every body is a JSON object sent with `Content-Type: application/json`. A route 
 | `/fetch_all` | the `/fetch` fields but `select`, plus `full_page`, `format` and `quality` |
 | `/batch` | `urls` in place of `url`, and the other `/fetch` fields, applied to every URL |
 
-`select` asks for views of the page instead of the page: a list of names, answered with one key per name. The names are the page's own views, in the order they come back after `final_url`, `status_code` and `anti_bot`: `title`; `published`, the date the page states it was published, as `{"date", "source"}` with the claim it came from; `main_text`, the content block with navigation, headers, footers and forms left out; `text`, everything the page displays; `html`; `elapsed_s`; `errors`; `console_messages`; `metadata`; `headers`; and the buckets `scripts`, `styles`, `iframes`, `comments`, `forms`, `meta`, `json_ld`, `links` and `images`, each a list of its records. Each is encoded as the snapshot encodes it. `final_url`, `status_code` and `anti_bot` come with every selection, so a challenge page is never read as content without its verdict beside it, and `"select": []` answers with those three alone. Only the views named are computed, and the keys come in that fixed order however they were named, so the same names over the same HTML give the same bytes. `ONYXWEB_SERVER_MAX_PAGE_BYTES` measures the selection rather than the page, so a page too large to send whole can still answer with its text. A name that is no view is refused with the list of those that are. A selection is not a snapshot, and `RenderResult.load` does not read one; a view the library gains is one row in `onyxweb_server.core.VIEWS`.
+`select` asks for views of the page instead of the page: a list of names, answered with 1 key per name. Each name is 1 of the page's own views. They come back in this order, after `final_url`, `status_code` and `anti_bot`:
+- `title`;
+- `published`, the date the page states it was published, as `{"date", "source"}` with the claim it came from;
+- `main_text`, the content block with navigation, headers, footers and forms left out;
+- `text`, everything the page displays;
+- `html`, `elapsed_s`, `errors`, `console_messages`, `metadata` and `headers`;
+- the buckets `scripts`, `styles`, `iframes`, `comments`, `forms`, `meta`, `json_ld`, `links` and `images`, each a list of its records.
+
+Each is encoded as the snapshot encodes it. `final_url`, `status_code` and `anti_bot` come with every selection, so a challenge page is never read as content without its `anti_bot` flag. `"select": []` answers with those 3 alone. Only the views named are computed. The keys come in that fixed order however they were named, so the same names over the same HTML give the same bytes.
+
+`ONYXWEB_SERVER_MAX_PAGE_BYTES` measures the selection rather than the page, so a page too large to send whole can still answer with its text. A name that is no view is refused with the list of those that are. A selection is not a snapshot, and `RenderResult.load` does not read one. A view the library gains is 1 row in `onyxweb_server.core.VIEWS`.
 
 Send `Accept-Encoding: zstd` to get JSON compressed (about 9x on a 7 MB page). A batch is compressed as it is written, and an image never is. `scripts`, `post_load_scripts` and `actions` are refused with a 400, because the server never runs caller-supplied JavaScript, and so is a private, loopback or link-local address. The server holds nothing between requests.
 
@@ -37,12 +47,12 @@ A failure is `{"error": {"kind": ..., "message": ..., "url": ...}}` with a statu
 
 | Status | Kinds |
 |---|---|
-| 400 | `invalid_url`, `invalid_config`, `post_load_script`, `invalid_request` (a refused option or URL), `refused_field` |
+| 400 | `invalid_url`, `invalid_config`, `post_load_script`, `refused_url` (a URL the server refuses to fetch), `refused_option` (an option out of bounds), `refused_field` |
 | 401 | `unauthorized` |
 | 413 | `too_large` |
 | 422 | `invalid_request` (a body that is not a JSON object, or a missing or unknown field) |
 | 502 | `http_status` (the origin's own code in `error.status`), `dns_failure`, `connection_refused`, `tls_failure`, `redirect_loop`, `cdp`, `io` |
-| 503 | `chrome_exited`, `queue_timeout`, `launch_failed`, `chrome_not_found` |
+| 503 | `chrome_exited`, `queue_timeout`, `launch_failed`, `chrome_not_found`, `egress_full` (the egress proxy had no place for the fetch; see [Limits and egress](#limits-and-egress)) |
 | 504 | `navigation_timeout`, `timeout` |
 | 500 | `internal`, and any kind not listed |
 
@@ -61,16 +71,60 @@ Both front-ends share one core, so they refuse the same things. `ONYXWEB_SERVER_
 | `MAX_PAGE_BYTES` | 20971520 | largest page, image or selection one call may return |
 | `MAX_BATCH` | 50 | URLs in one batch |
 | `MAX_WAIT_MS` | 30000 | longest settle after the page loads |
-| `MAX_TIMEOUT_MS` | 60000 | longest navigation budget |
+| `MAX_TIMEOUT_MS` | 60000 | longest navigation budget, and how long the egress proxy keeps a silent tunnel (30 s at least) |
 | `QUEUE_MS` | 10000 | longest a request waits for a free tab, then `queue_timeout` |
-| `CONCURRENCY` | 4 | tabs per engine |
+| `CONCURRENCY` | 4 | tabs per engine; the egress proxy gets 64 places for each, and 256 at least |
 | `MAX_SESSIONS` | 16 | sessions held at once; each one leases a tab |
 | `SESSION_TTL_MS` | 120000 | longest a session may idle before its tab goes back |
 | `EGRESS` | 1 | `0` turns the egress proxy off |
 
 A caller may set only `engine`, `wait_ms`, `timeout_ms`, `wait_until`, extra headers, `block_urls` and `bypass_anti_bot`, each within a ceiling, and choose what comes back with `select`. A Chrome that dies mid-call is replaced and the call retried once.
 
-The browser reaches the network through a proxy the server runs on 127.0.0.1. It resolves every host itself, refuses the request unless every answer is a public address, and connects to the address it checked. So a redirect, a rebinding host, or a page's own script cannot reach a private, loopback or link-local address. A proxy carries only TCP, so the browser is also told to send no UDP it cannot proxy: a page's WebRTC cannot go around the proxy either. A full Chrome opens one connection to `www.google.com` per tab when it starts. The proxy allows it, since the address is public. A refused navigation is refused like a private URL: a 400 over HTTP, a tool error over MCP. A screenshot of a refused plain-HTTP page shows the proxy's refusal text, because an image carries no status. The proxy adds no authentication of its own: it listens on loopback only, and it can reach only public addresses.
+The browser reaches the network through a proxy the server runs on 127.0.0.1. It resolves every host itself, refuses the request unless every answer is a public address, and connects to the address it checked. So a redirect, a rebinding host, or a page's own script cannot reach a private, loopback or link-local address. The proxy adds no authentication of its own: it listens on loopback only, and it can reach only public addresses.
+
+A proxy carries only TCP, so the browser is also told to send no UDP it cannot proxy. A page's WebRTC cannot go around the proxy either.
+
+A full Chrome opens one connection to `www.google.com` per tab when it starts. The proxy allows it, since the address is public.
+
+A fetch the proxy refuses fails as `refused_url`, like a private URL: a 400 over HTTP, a tool error over MCP. The server gives that name only on the proxy's own record of refusing the fetch's address. That address is the host and port of its URL, or where a plain-http redirect led. A redirect over https to a private address fails as `cdp`, a 502. The browser reports a failed tunnel there, and not which host it was for. The address is not reached either way.
+
+A screenshot of a refused plain-HTTP page shows the proxy's refusal text, because an image carries no status.
+
+The proxy sends its verdict on a request it stops in an `X-Onyxweb-Egress` header. An origin can send that header on a page of its own, so the server never goes by the header alone. It asks the proxy whether it gave that verdict for that host. A page that only carries the header comes back as the page it is.
+
+Each fetch reads the proxy's 1 record of its verdicts, from its start to its result. The record keeps every verdict for the fetch's own URLs. It keeps the last 1024 verdicts for other targets: a redirect's target, or another page's request. So no page can push out the verdict for another fetch's own URL. A page that has the proxy refuse more than 1024 targets can push out a redirect's verdict: the table below lists that fetch. The proxy keeps each verdict once for all fetches in flight, so a fetch waiting in a queue costs it no work per verdict.
+
+The proxy has 64 places for each tab of `CONCURRENCY`, and never fewer than 256 places. That is 256 places from 1 tab to 4 tabs, and 640 places at 10 tabs.
+
+A place serves 1 connection, and can hold 2 sockets. A connection that waits for a place holds 1 socket. The count of waiting connections has no cap, and the server leaves room for 32 of them for each tab. So it needs 2 open files for each place, 32 open files for each tab and 256 open files more. That is 800 open files at 1 tab, 896 open files at 4 tabs and 1856 open files at 10 tabs.
+
+At start the server raises its soft open-file limit (`RLIMIT_NOFILE`) to that, when the limit is lower. Under a hard limit below that it does not start: it exits 1 and names the limit.
+
+When the system refuses the raise, it exits 1 too. It then names the system's cap as the limit to raise, and prints the error the raise returned.
+
+Either way, it offers to lower `ONYXWEB_SERVER_CONCURRENCY` only from 2 tabs up. It does so only when 1 tab, which needs 800 open files, fits under the hard limit. Windows has no such limit, so nothing is checked there.
+
+A browser keeps the connections of pages it has left, so on a busy server the places fill with tunnels that carry nothing. The proxy then does this:
+
+- **Eviction.** A connection that finds no place free closes the tunnel that has been silent longest. The freed place goes to the connection that has waited longest.
+- **Floor.** The proxy keeps every tunnel until it has been silent for `MAX_TIMEOUT_MS`: 60 s by default, and never less than 30 s. A tunnel waiting on a slow answer looks idle, and the floor protects it. A lower `MAX_TIMEOUT_MS` frees places sooner, and a higher one protects slower pages.
+- **Bounded wait.** A connection waits up to 10 s for a place. The proxy then turns it away. When that connection was the fetch's own, the fetch fails as `egress_full`: a 503 over HTTP, a tool error over MCP. A connection is the fetch's own when it goes to the host and port of its URL, or to where a plain-http redirect led. Case, a trailing dot, how an IP address is written, and most international names do not matter.
+- **Counters.** `/health` shows `egress_places`, the places held (`egress_held`), connections waiting (`egress_waiting`), tunnels closed to make room (`egress_evictions`) and connections turned away (`egress_turned_away`).
+
+A full proxy stops these fetches without naming them `egress_full`. The counters and the log still show each:
+
+| Fetch | Fails as | Why |
+|---|---|---|
+| `timeout_ms` under 10 s | `navigation_timeout` | Its own time runs out while its connection still waits. |
+| An https redirect to a host or port that is turned away | `cdp`, a 502 | The browser reports a failed tunnel, and not which host it was for. |
+| An https host whose name the browser spells differently (a name with `ß`) | `cdp`, a 502 | The comparison follows older rules for international names. |
+| A redirect whose verdict more than 1024 later verdicts pushed out | `cdp` over https; over http, the proxy's own 503 page, as the page | A fetch keeps the last 1024 verdicts for targets other than its own URLs. |
+
+Know these limits too:
+
+- **Subresources.** A page's own request can be turned away. The page then loads without that image, script or data, and the fetch succeeds. Only `egress_turned_away` and the log (`egress full: turned away host:port`) show it.
+- **Page pressure.** A page that keeps opening connections makes other fetches' connections wait, and has their idle tunnels closed. It cannot get around the address check: every connection passes it. The number of waiting connections has no cap, though each waits 10 s at most. A name lookup that hangs holds its place until the resolver gives up.
+- **Sizing.** A full-engine tab held up to 64 connections at once, and a shell tab 32 (measured on Chrome 148). So the places cover every tab of 1 engine. Each engine has its own tabs: with both engines busy at once, the tabs can hold up to 96 connections for each 64 places. Watch for `egress_waiting` above 0 and a rising `egress_turned_away`. Then fetch fewer pages at once, or lower `MAX_TIMEOUT_MS`.
 
 ## Sessions
 

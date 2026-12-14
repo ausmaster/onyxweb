@@ -4,7 +4,7 @@
 # Platforms target what `onyxweb-download-chrome` can stage a binary for:
 # linux x86_64 / aarch64, darwin x86_64 / arm64, windows x86_64. Adding a
 # platform requires both a matrix entry here AND a CFT_PLATFORM row in
-# python/onyxweb/onyxweb/download.py.
+# python/onyxweb/src/onyxweb/download.py.
 
 name: CI
 
@@ -33,7 +33,7 @@ jobs:
         run: uv run --no-sync ruff check .
       - name: Mypy strict (onyxweb)
         working-directory: python/onyxweb
-        run: uv run --no-sync mypy onyxweb tests
+        run: uv run --no-sync mypy src/onyxweb tests
       - name: Ruff (onyxweb-server)
         working-directory: python/server
         run: uv run --no-sync ruff check .
@@ -44,6 +44,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Cargo clippy (test seams)
+        run: cargo clippy --workspace --all-targets --features test-seams -- -D warnings
 
   linux:
     runs-on: ubuntu-22.04
@@ -61,7 +63,8 @@ jobs:
         with:
           target: ${{ matrix.target }}
           working-directory: python/onyxweb
-          args: --release --out ../../dist --find-interpreter
+          # The suite's fault injectors; publish.yml builds the release wheels without them.
+          args: --release --out ../../dist --find-interpreter --features test-seams
           manylinux: "2_28"
           sccache: true
           # Built in the wheel's manylinux container, so the glibc baselines match.
@@ -71,7 +74,7 @@ jobs:
             ROOT="$(dirname "$(cargo locate-project --workspace --message-format plain)")"
             RUSTC_WRAPPER= cargo build --release --bin onyxweb_wrapper --no-default-features
             # aarch64 cross-compiles land under target/<triple>/release/.
-            DEST="$ROOT/python/onyxweb/onyxweb/_binaries/linux_${{ matrix.target }}/wrapper"
+            DEST="$ROOT/python/onyxweb/src/onyxweb/_binaries/linux_${{ matrix.target }}/wrapper"
             mkdir -p "$DEST"
             cp "$(find "$ROOT/target" -type f -name onyxweb_wrapper -path '*/release/*' | head -1)" "$DEST/"
       - name: Check the wrapper is in every wheel
@@ -101,8 +104,8 @@ jobs:
       - name: Build and stage onyxweb_wrapper
         run: |
           cargo build --release --bin onyxweb_wrapper --no-default-features
-          mkdir -p python/onyxweb/onyxweb/_binaries/darwin_${{ matrix.target }}/wrapper
-          cp target/release/onyxweb_wrapper python/onyxweb/onyxweb/_binaries/darwin_${{ matrix.target }}/wrapper/
+          mkdir -p python/onyxweb/src/onyxweb/_binaries/darwin_${{ matrix.target }}/wrapper
+          cp target/release/onyxweb_wrapper python/onyxweb/src/onyxweb/_binaries/darwin_${{ matrix.target }}/wrapper/
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
@@ -133,8 +136,8 @@ jobs:
         shell: bash
         run: |
           cargo build --release --bin onyxweb_wrapper --no-default-features
-          mkdir -p python/onyxweb/onyxweb/_binaries/windows_x86_64/wrapper
-          cp target/release/onyxweb_wrapper.exe python/onyxweb/onyxweb/_binaries/windows_x86_64/wrapper/
+          mkdir -p python/onyxweb/src/onyxweb/_binaries/windows_x86_64/wrapper
+          cp target/release/onyxweb_wrapper.exe python/onyxweb/src/onyxweb/_binaries/windows_x86_64/wrapper/
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
@@ -171,7 +174,7 @@ jobs:
             extra=$(echo "$files" | grep -E '/(python|tests|\.github)/|/uv\.lock$' || true)
             [ -z "$extra" ] || { echo "$tgz holds files that are not the library:"; echo "$extra" | head -5; exit 1; }
             # What a build needs is still there.
-            for want in Cargo.toml Cargo.lock rust-toolchain.toml src/lib.rs pyproject.toml README.md LICENSE onyxweb/__init__.py; do
+            for want in Cargo.toml Cargo.lock rust-toolchain.toml src/lib.rs pyproject.toml README.md LICENSE src/onyxweb/__init__.py; do
               echo "$files" | grep -q "^[^/]*/$want\$" || { echo "$want is missing from $tgz"; exit 1; }
             done
           done
@@ -216,6 +219,9 @@ jobs:
       # bare `pytest` keeps the source package out of sys.path, so the installed wheel is tested.
       - name: Run the onyxweb suite
         working-directory: python/onyxweb
+        # The wheel above holds the fault injectors; a row that needs one fails without them.
+        env:
+          REQUIRE_TEST_SEAMS: "1"
         run: pytest
       - name: Run the onyxweb-server suite
         working-directory: python/server

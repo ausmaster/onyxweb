@@ -78,6 +78,20 @@ REFUSED_BY_ORIGIN.kind = "http_status"  # the origin answered; the browser did n
 REFUSED_BY_ORIGIN.status_code = 429
 
 
+def _marked(verdict: str, status: int, url: str = PUBLIC) -> RenderResult:
+    """Build a page whose origin sent the egress proxy's header with `verdict`, as any can."""
+    return RenderResult(
+        f"<html><body>the origin's own page, marked {verdict}</body></html>",
+        final_url=url,
+        status_code=status,
+        headers=ResponseHeaders(
+            [("X-Onyxweb-Egress", verdict)],
+            f"X-Onyxweb-Egress: {verdict}",
+            Hashes(md5="m", mmh3=7, sha256="s"),
+        ),
+    )
+
+
 @dataclass(frozen=True)
 class Call:
     """One core call, the world it runs in, and what must come of it."""
@@ -87,7 +101,8 @@ class Call:
     options: dict[str, Any] = field(default_factory=dict)  # FetchOptions
     shot: dict[str, Any] = field(default_factory=dict)  # ShotOptions
     config: dict[str, Any] = field(default_factory=dict)  # CoreConfig overrides
-    pages: dict[str, str] = field(default_factory=dict)  # canned html by URL
+    # Canned pages by URL: html, or a whole page when its headers or status matter.
+    pages: dict[str, str | RenderResult] = field(default_factory=dict)
     select: tuple[str, ...] | None = None  # views to answer with, for fetch and batch
     dies: int = 0  # Chrome deaths as clients start serving, across the whole call
     error: BaseException | None = None  # every browser call fails with this
@@ -413,6 +428,23 @@ CALLS: dict[str, Call] = {
     # reads as a broken browser in the stats.
     "an_origin_refusal_is_counted_as_http_status": Call(
         error=REFUSED_BY_ORIGIN, expect="OnyxwebError", counted=("http_status",)
+    ),
+    # --- a page cannot give the egress proxy's verdict ------------------------------------------
+    # The proxy sends its verdict in a header, and any origin can send that header. A core
+    # whose browser is not proxied was given no such verdict, so the page is the origin's and
+    # comes back as a page. C18 drives a real Chrome through a real proxy for the rest.
+    **{
+        f"a_{op}_of_a_page_marked_{verdict}_is_the_page_when_nothing_is_proxied": Call(
+            op, config={"egress": False}, pages={PUBLIC: _marked(verdict, status)}
+        )
+        for verdict, status in (("full", 503), ("refused", 403))
+        for op in ("fetch", "fetch_all")
+    },
+    "a_batch_hands_a_marked_page_back_as_the_page": Call(
+        "batch",
+        urls=(PUBLIC + "a", PUBLIC, PUBLIC + "b"),
+        pages={PUBLIC: _marked("full", 503), PUBLIC + "b": _marked("refused", 403, PUBLIC + "b")},
+        items=("page", "page", "page"),
     ),
     # --- the log: one line, its operation, engine and outcome, and never a secret --------------
     "a_good_fetch_is_logged": Call(

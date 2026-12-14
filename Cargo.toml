@@ -1,6 +1,6 @@
 [package]
 name = "onyxweb"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 publish = false
 # The sdist is the library: the crate, and the Python package maturin adds itself.
@@ -34,6 +34,9 @@ extension = [
     "dep:serde_json",
     "dep:regex",
 ]
+# Fault injectors the test suite drives (`src/seams.rs`). CI's tested wheels and the local
+# gate build with it; a release wheel does not.
+test-seams = ["extension"]
 
 [dependencies]
 pyo3 = { version = "0.30", features = ["extension-module"], optional = true }

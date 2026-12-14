@@ -98,7 +98,7 @@ jobs:
             ROOT="$(dirname "$(cargo locate-project --workspace --message-format plain)")"
             RUSTC_WRAPPER= cargo build --release --bin onyxweb_wrapper --no-default-features
             # aarch64 cross-compiles land under target/<triple>/release/.
-            DEST="$ROOT/python/onyxweb/onyxweb/_binaries/linux_${{ matrix.target }}/wrapper"
+            DEST="$ROOT/python/onyxweb/src/onyxweb/_binaries/linux_${{ matrix.target }}/wrapper"
             mkdir -p "$DEST"
             cp "$(find "$ROOT/target" -type f -name onyxweb_wrapper -path '*/release/*' | head -1)" "$DEST/"
       - name: Check the wrapper is in every wheel
@@ -130,8 +130,8 @@ jobs:
       - name: Build and stage onyxweb_wrapper
         run: |
           cargo build --release --bin onyxweb_wrapper --no-default-features
-          mkdir -p python/onyxweb/onyxweb/_binaries/darwin_aarch64/wrapper
-          cp target/release/onyxweb_wrapper python/onyxweb/onyxweb/_binaries/darwin_aarch64/wrapper/
+          mkdir -p python/onyxweb/src/onyxweb/_binaries/darwin_aarch64/wrapper
+          cp target/release/onyxweb_wrapper python/onyxweb/src/onyxweb/_binaries/darwin_aarch64/wrapper/
       - uses: PyO3/maturin-action@v1
         with:
           target: aarch64
@@ -168,8 +168,8 @@ jobs:
         shell: bash
         run: |
           cargo build --release --bin onyxweb_wrapper --no-default-features
-          mkdir -p python/onyxweb/onyxweb/_binaries/windows_x86_64/wrapper
-          cp target/release/onyxweb_wrapper.exe python/onyxweb/onyxweb/_binaries/windows_x86_64/wrapper/
+          mkdir -p python/onyxweb/src/onyxweb/_binaries/windows_x86_64/wrapper
+          cp target/release/onyxweb_wrapper.exe python/onyxweb/src/onyxweb/_binaries/windows_x86_64/wrapper/
       - uses: PyO3/maturin-action@v1
         with:
           target: x64

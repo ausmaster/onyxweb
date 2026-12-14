@@ -249,7 +249,7 @@ Flat kwargs, a `ClientConfig` object, or `ONYXWEB_*` environment variables.
 onyxweb.Client(viewport=(1920, 1080), locale="en-GB", proxy="http://user:pass@host:8080")
 ```
 
-`client.config` is a live view: assign at any depth and the next fetch uses it. Launch-only fields (concurrency, chrome options) raise `ValueError` instead of failing silently. Full field list with docs: [`python/onyxweb/onyxweb/config.py`](python/onyxweb/onyxweb/config.py).
+`client.config` is a live view: assign at any depth and the next fetch uses it. Launch-only fields (concurrency, chrome options) raise `ValueError` instead of failing silently. Full field list with docs: [`python/onyxweb/src/onyxweb/config.py`](python/onyxweb/src/onyxweb/config.py).
 
 `chrome_args` adds Chrome switches at launch, written with or without the leading `--`. Where the engine sets the same switch, yours replaces it, and a feature list such as `--disable-features=...` joins the engine's own instead of replacing it.
 

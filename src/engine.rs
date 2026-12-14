@@ -2,13 +2,13 @@
 //!
 //! Driven by `Client` on the shared tokio runtime; the sync API releases the GIL around it.
 //! One pooled page per fetch: configure (per-call overrides only), navigate,
-//! capture, reset on error. Pool pages keep their base config + console
+//! capture, replace the tab on error. Pool pages keep their base config + console
 //! listeners across fetches.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use chromiumoxide::Page;
-use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
 use chromiumoxide::cdp::browser_protocol::fetch::{
     DisableParams as FetchDisableParams, EnableParams as FetchEnableParams, EventRequestPaused,
     FailRequestParams, RequestPattern,
@@ -29,7 +29,7 @@ use crate::config::{
     ScreenshotConfigRs, WaitUntil,
 };
 use crate::error::{OnyxError, Result, navigation_failure};
-use crate::pool::{CertInfoRs, PageGuard, SCREEN_CHROME_PADDING_PX, block_patterns};
+use crate::pool::{CertInfoRs, PageGuard, block_patterns, metrics};
 use crate::result::ConsoleMessageRs;
 
 /// True when ``target`` differs from ``prev`` only by URL fragment (the part
@@ -206,6 +206,7 @@ pub async fn capture_page(
     let hash_navigation = per_call.hash_navigation.unwrap_or(base.hash_navigation);
 
     let page = guard.page();
+    let unsettled = guard.unsettled();
 
     // Per-call init scripts — register BEFORE the timeout-wrapped main work
     // so we hold their identifiers in outer scope for cleanup. ``page.execute``
@@ -232,24 +233,17 @@ pub async fn capture_page(
     // Set once the page reaches `wait_until`, so a timeout after it — settle,
     // anti-bot wait, post_load_scripts, actions — isn't reported as navigation.
     let reached_lifecycle = std::sync::atomic::AtomicBool::new(false);
+    // Set when the fetch returns at `domcontentloaded` before its page reached `load`. The
+    // navigation is then still open in the tab, and the next one would queue behind it.
+    let left_open = std::sync::atomic::AtomicBool::new(false);
     let fut_result = loop {
         let fut = async {
             reached_lifecycle.store(false, std::sync::atomic::Ordering::Relaxed);
+            left_open.store(false, Ordering::Relaxed);
             // Per-call viewport override (e.g. different size just for this screenshot).
             if let Some((w, h)) = per_shot.viewport {
                 log::trace!(target: "onyxweb::engine", "[{url}] override viewport {w}x{h}");
-                page.execute(
-                    SetDeviceMetricsOverrideParams::builder()
-                        .width(w as i64)
-                        .height(h as i64)
-                        .device_scale_factor(base.viewport.device_scale_factor)
-                        .mobile(base.viewport.mobile)
-                        .screen_width(w as i64)
-                        .screen_height(h as i64 + SCREEN_CHROME_PADDING_PX)
-                        .build()
-                        .map_err(|e| OnyxError::Cdp(format!("metrics: {e}")))?,
-                )
-                .await?;
+                page.execute(metrics(base, w, h)).await?;
             }
 
             // Per-call URL blocking — apply the merged `base + per-call` list;
@@ -331,7 +325,7 @@ pub async fn capture_page(
                 // Name the stage, never the URL: `current_url` is whatever the tab last showed,
                 // which on a shared pool is another caller's page, query string and all.
                 log::trace!(target: "onyxweb::engine", "[{url}] stage=reset-from");
-                leave_for_blank(page, BLANK_GRACE).await?;
+                leave_for_blank(page).await?;
                 // The blank page ran the tab's init scripts; what they logged isn't this page's.
                 guard.console_messages().lock().clear();
             }
@@ -389,14 +383,16 @@ pub async fn capture_page(
                             break;
                         }
                     }
+                    // Whether the page reached `load`.
                     match wait_until {
                         // load: DCL-miss fallback.
                         WaitUntil::DomContentLoaded => tokio::select! {
-                            _ = dcl_stream.next() => {}
-                            _ = load_stream.next() => {}
+                            _ = dcl_stream.next() => false,
+                            _ = load_stream.next() => true,
                         },
                         WaitUntil::Load => {
                             let _ = load_stream.next().await;
+                            true
                         }
                     }
                 };
@@ -412,7 +408,7 @@ pub async fn capture_page(
                             });
                         }
                     }
-                    _ = lifecycle => {}
+                    loaded = lifecycle => left_open.store(!loaded, Ordering::Relaxed),
                 }
             }
             log::trace!(
@@ -872,30 +868,39 @@ pub async fn capture_page(
         break attempt;
     };
 
-    // Per-call init script cleanup — runs unconditionally so we never leak
-    // scripts to the next fetch on this pooled tab. Errors here are swallowed:
-    // the page may already be in a bad state if we got here via a CDP failure,
-    // and surfacing a cleanup error would mask the original cause.
+    // A fetch that did not end cleanly has its tab replaced, and undoes nothing. It timed out,
+    // failed, or left its navigation open, and each undo would wait on that navigation. A
+    // replaced tab keeps its browser context, so a session keeps what its pages stored.
+    //
+    // Per-call init script cleanup, so no script leaks to the next fetch on this pooled tab.
+    // An error here is not raised, since it would mask the original cause. Any undo that
+    // fails has the tab replaced, so it ends the undo: each later call would wait on a tab
+    // already due for replacement.
+    let mut undone = matches!(&fut_result, Ok(Ok(_))) && !left_open.load(Ordering::Relaxed);
     for id in &script_ids {
-        let _ = page
-            .execute(RemoveScriptToEvaluateOnNewDocumentParams::new(id.clone()))
-            .await;
+        undone = undone
+            && page
+                .execute(RemoveScriptToEvaluateOnNewDocumentParams::new(id.clone()))
+                .await
+                .is_ok();
     }
 
     // Per-call URL-block cleanup — restore the Client-level baseline so the
     // per-call additions don't leak to the next fetch. Sending an empty
     // pattern list clears all blocks if the base list is itself empty.
     if !per_call.block_urls.is_empty() {
-        let _ = page
-            .execute(SetBlockedUrLsParams {
-                url_patterns: Some(block_patterns(&base.network.block_urls)),
-            })
-            .await;
+        undone = undone
+            && page
+                .execute(SetBlockedUrLsParams {
+                    url_patterns: Some(block_patterns(&base.network.block_urls)),
+                })
+                .await
+                .is_ok();
     }
 
     // Per-call extra-headers cleanup — restore the Client-level baseline so
     // per-call overrides don't leak to subsequent fetches on this pooled tab.
-    // Mirrors the block_urls cleanup pattern; same swallow-error semantics
+    // Mirrors the block_urls cleanup pattern; same error semantics
     // (cleanup failure must not mask the original cause). Triggers on either
     // per_call/per_shot extras OR a base Referer that we lifted out — both
     // paths called `setExtraHTTPHeaders` with a modified header set.
@@ -903,7 +908,17 @@ pub async fn capture_page(
         && let Ok(json) = serde_json::to_value(&base.network.extra_headers)
     {
         let headers = chromiumoxide::cdp::browser_protocol::network::Headers::new(json);
-        let _ = page.execute(SetExtraHttpHeadersParams::new(headers)).await;
+        // A test build can make this undo fail on purpose.
+        #[cfg(feature = "test-seams")]
+        let skipped = crate::seams::undo_fails();
+        #[cfg(not(feature = "test-seams"))]
+        let skipped = false;
+        undone = undone
+            && !skipped
+            && page
+                .execute(SetExtraHttpHeadersParams::new(headers))
+                .await
+                .is_ok();
     }
 
     // Per-call navigation-block cleanup — disable the Fetch domain this call
@@ -911,17 +926,19 @@ pub async fn capture_page(
     // authenticated proxy, where we never enabled our own Fetch (chromiumoxide
     // owns it) — disabling would break auth on the next fetch.
     if per_call.block_navigation && !guard.auth_fetch_active() {
-        let _ = page.execute(FetchDisableParams::default()).await;
+        undone = undone && page.execute(FetchDisableParams::default()).await.is_ok();
     }
 
-    // On error, reset the page so the next URL on this tab isn't poisoned by
-    // a half-loaded predecessor.
-    if matches!(&fut_result, Err(_) | Ok(Err(_))) {
-        // A reset that fails means the tab itself is wedged (a stuck navigation, or a target that
-        // died), so mark it and the pool recreates it before the next fetch.
-        if leave_for_blank(page, RESET_TIMEOUT).await.is_err() {
-            guard.mark_poisoned();
-        }
+    // A screenshot's viewport sized the tab and the screen it emulates: give back the client's.
+    if per_shot.viewport.is_some() {
+        let size = metrics(base, base.viewport.width, base.viewport.height);
+        undone = undone && page.execute(size).await.is_ok();
+    }
+
+    // A tab whose fetch did not end cleanly, or whose undo failed, stays unsettled, so its
+    // guard has it replaced.
+    if undone {
+        unsettled.settled();
     }
 
     let mut result = fut_result.map_err(|_| {
@@ -994,16 +1011,17 @@ pub async fn capture_page(
     Ok(result)
 }
 
-/// How long a failed fetch waits for its tab to reset to `about:blank`. A healthy
-/// reset takes about 5 ms; after a stuck navigation it never completes and the tab
-/// is recreated instead (about 23 ms), so a longer wait only delays the error.
-const RESET_TIMEOUT: Duration = Duration::from_millis(250);
-
 /// How long a blank-page hop waits before concluding the tab is holding a navigation the previous
 /// fetch abandoned. A healthy hop takes milliseconds, and concluding wrongly costs one extra blank
 /// navigation rather than a failure, so this stays short: an abandoned navigation would otherwise
-/// cost a whole second of the caller's budget before recovery starts.
+/// cost a whole second of the caller's budget before recovery starts. A page slow to leave, one
+/// whose `pagehide` holds its thread, also passes it, so the clearing has no limit of its own.
 const BLANK_GRACE: Duration = Duration::from_millis(250);
+
+/// How many blank hops found the tab holding a navigation an earlier fetch left open, since the
+/// process started. Each one is a fault, because a tab is to go back to the pool settled. A test
+/// reads it before and after a fetch.
+pub static CLEARED_NAVIGATIONS: AtomicU64 = AtomicU64::new(0);
 
 /// Take the tab off whatever document it is on, and wait for the blank page to commit.
 ///
@@ -1017,27 +1035,24 @@ const BLANK_GRACE: Duration = Duration::from_millis(250);
 /// takes both steps: stopping the load settles one that never answered, and a blank page committed
 /// from inside the document releases the slot where a `Page.navigate` cannot, because the queue is
 /// what is blocked. The hop then runs. A tab with nothing outstanding never reaches this branch.
-async fn leave_for_blank(page: &Page, grace: Duration) -> Result<()> {
-    match tokio::time::timeout(grace, page.goto("about:blank")).await {
+/// The clearing waits within the fetch's own budget. A page still leaving answers once it has
+/// left. A tab that never clears runs that budget out, and is replaced.
+async fn leave_for_blank(page: &Page) -> Result<()> {
+    match tokio::time::timeout(BLANK_GRACE, page.goto("about:blank")).await {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(e)) => Err(OnyxError::from(e)),
         Err(_) => {
+            CLEARED_NAVIGATIONS.fetch_add(1, Ordering::Relaxed);
             log::debug!(
                 target: "onyxweb::engine",
                 "blank hop queued behind an abandoned navigation; clearing it"
             );
-            let clearing = async {
-                let _ = page.execute(StopLoadingParams::default()).await;
-                let _ = page.evaluate("location.replace('about:blank')").await;
-                page.goto("about:blank").await
-            };
-            match tokio::time::timeout(grace, clearing).await {
-                Ok(Ok(_)) => Ok(()),
-                Ok(Err(e)) => Err(OnyxError::from(e)),
-                Err(_) => Err(OnyxError::Timeout(format!(
-                    "the tab's previous navigation could not be cleared within {grace:?}"
-                ))),
-            }
+            let _ = page.execute(StopLoadingParams::default()).await;
+            let _ = page.evaluate("location.replace('about:blank')").await;
+            page.goto("about:blank")
+                .await
+                .map(drop)
+                .map_err(OnyxError::from)
         }
     }
 }
@@ -1372,11 +1387,13 @@ async fn settle_replacement(page: &chromiumoxide::Page) {
 }
 
 /// Whether a read failed because the document it targeted was replaced under it: the page
-/// navigated, so its JavaScript context is gone.
+/// navigated, so its JavaScript context is gone. Chrome words it 3 ways, by the moment the
+/// navigation lands: before the call, during it, or as it answers.
 fn document_replaced(e: &OnyxError) -> bool {
     let msg = e.to_string();
     msg.contains("Cannot find context with specified id")
         || msg.contains("Execution context was destroyed")
+        || msg.contains("Inspected target navigated or closed")
 }
 
 /// True when Turnstile has issued a token — the challenge passed. The token lands
