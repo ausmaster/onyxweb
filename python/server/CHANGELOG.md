@@ -4,7 +4,10 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
 ### Changed
+- The `onyxweb` floor is 0.3.3, which carries the fixes below that name it.
 - The egress proxy has 64 places for each tab of `ONYXWEB_SERVER_CONCURRENCY`, and never fewer
   than 256 places. That is 256 places from 1 tab to 4 tabs, as 0.1.3 had at any count, and 640
   places at 10 tabs. A full-engine tab held up to 64 connections at once (measured on Chrome
@@ -186,7 +189,8 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
   Pages stay in memory for the session, and every tool caps its output. It runs no caller-supplied scripts and never fetches a private, loopback or link-local address. Everything a page wrote, its title and URL included, appears below the untrusted label.
 - `onyxweb_server.core.ServerCore`, the part every front-end shares: a guarded, stateless `fetch`, held pages, and a browser client per engine that is rebuilt after its Chrome dies. `ONYXWEB_SERVER_MAX_PAGES` (default 50) sets how many pages it holds.
 
-[Unreleased]: https://github.com/ausmaster/onyxweb/compare/server-v0.1.3...HEAD
+[Unreleased]: https://github.com/ausmaster/onyxweb/compare/server-v0.2.0...HEAD
+[0.2.0]: https://github.com/ausmaster/onyxweb/compare/server-v0.1.3...server-v0.2.0
 [0.1.3]: https://github.com/ausmaster/onyxweb/compare/server-v0.1.2...server-v0.1.3
 [0.1.2]: https://github.com/ausmaster/onyxweb/compare/server-v0.1.1...server-v0.1.2
 [0.1.1]: https://github.com/ausmaster/onyxweb/compare/server-v0.1.0...server-v0.1.1
