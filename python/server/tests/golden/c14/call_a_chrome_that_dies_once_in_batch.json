@@ -1,0 +1,44 @@
+{
+ "built": [
+  "full",
+  "full"
+ ],
+ "client_kwargs": null,
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {},
+  "retries": 1
+ },
+ "log": [
+  "chrome for engine=full died; starting a new one",
+  "batch 2 urls engine=full ok in {ms} 2/2 ok"
+ ],
+ "outcome": [
+  {
+   "final_url": "http://93.184.216.34/a",
+   "is": "page"
+  },
+  {
+   "final_url": "http://93.184.216.34/b",
+   "is": "page"
+  }
+ ],
+ "reached": [
+  [
+   "http://93.184.216.34/a",
+   {}
+  ],
+  [
+   "http://93.184.216.34/b",
+   {}
+  ],
+  [
+   "http://93.184.216.34/a",
+   {}
+  ],
+  [
+   "http://93.184.216.34/b",
+   {}
+  ]
+ ]
+}

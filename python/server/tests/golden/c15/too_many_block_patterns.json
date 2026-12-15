@@ -1,0 +1,19 @@
+{
+ "browsers": [],
+ "responses": [
+  {
+   "body": {
+    "error": {
+     "kind": "refused_option",
+     "message": "block_urls holds 51; block at most 50 patterns.",
+     "url": "http://93.184.216.34/ok"
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 400,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

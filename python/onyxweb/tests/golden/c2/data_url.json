@@ -1,0 +1,26 @@
+{
+ "cookies": {},
+ "headers": {
+  "Content-Type": "text/html"
+ },
+ "metadata": {
+  "body_hashes": {
+   "md5": "b8f237f4b2e441cb071e03f1290faaa4",
+   "mmh3": 295139799,
+   "sha256": "fffbb2c5c4d37ba35831db7ba3fd15dbd7377663f378e6998b67016d6a7a48d1"
+  },
+  "cert_info": null,
+  "content_length": 40,
+  "final_url": "data:text/html,<html><body>x</body></html>",
+  "mime_type": "text/html",
+  "protocol": "data",
+  "redirect_chain": [],
+  "remote_ip": "",
+  "request_method": "GET",
+  "request_url": "data:text/html,<html><body>x</body></html>",
+  "status_code": 200,
+  "status_text": "OK"
+ },
+ "set_cookie": [],
+ "text": "x"
+}

@@ -1,0 +1,20 @@
+{
+ "asked": [
+  [
+   "https://site0.test/",
+   {
+    "viewport": [
+     640,
+     480
+    ]
+   }
+  ]
+ ],
+ "blocks": [
+  "text",
+  "image"
+ ],
+ "built": [
+  "full"
+ ]
+}

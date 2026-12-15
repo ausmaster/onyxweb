@@ -1,0 +1,15 @@
+{
+ "code": 1,
+ "raised": [],
+ "started": [],
+ "stderr": {
+  "commands": [],
+  "errors": [
+   "onyxweb-server: error: the following arguments are required: command"
+  ],
+  "options": [],
+  "program": "usage: onyxweb-server",
+  "variables": []
+ },
+ "stdout": ""
+}

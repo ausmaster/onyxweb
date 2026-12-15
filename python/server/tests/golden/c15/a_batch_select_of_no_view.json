@@ -1,0 +1,19 @@
+{
+ "browsers": [],
+ "responses": [
+  {
+   "body": {
+    "error": {
+     "kind": "refused_option",
+     "message": "select holds 'bogus', which name no view of a page; choose from final_url, status_code, anti_bot, title, published, main_text, text, html, elapsed_s, errors, console_messages, metadata, headers, scripts, styles, iframes, comments, forms, meta, json_ld, links, images.",
+     "url": null
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 400,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

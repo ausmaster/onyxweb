@@ -1,0 +1,4 @@
+{
+ "message": "cannot resolve host 'gone.example'; pass a reachable public host.",
+ "refused": "refused_url"
+}

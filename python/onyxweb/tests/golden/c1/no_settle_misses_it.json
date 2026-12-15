@@ -1,0 +1,40 @@
+[
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/warm",
+  "headers": {},
+  "html": "<html><head></head><body>x</body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/warm",
+    null
+   ]
+  ],
+  "status_code": 200
+ },
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body><div id=\"t\">initial</div></body></html>",
+  "post_load_results": [
+   1
+  ],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ],
+   [
+    "/warm",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

@@ -1,0 +1,89 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {
+     "block_urls": [
+      "*://*.ads.test/*"
+     ],
+     "bypass_anti_bot": true,
+     "extra_headers": {
+      "Authorization": "Bearer x"
+     },
+     "timeout_ms": 5000,
+     "wait_after_ms": 100,
+     "wait_until": "load"
+    },
+    {
+     "block_urls": [
+      "*://*.ads.test/*"
+     ],
+     "bypass_anti_bot": true,
+     "extra_headers": {
+      "Authorization": "Bearer x"
+     },
+     "timeout_ms": 5000,
+     "wait_after_ms": 100,
+     "wait_until": "load"
+    }
+   ],
+   "engine": "shell",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": [
+    {
+     "snapshot": {
+      "final_url": "http://93.184.216.34/one",
+      "keys": [
+       "anti_bot",
+       "console_messages",
+       "elapsed_s",
+       "errors",
+       "final_url",
+       "headers",
+       "html",
+       "metadata",
+       "onyxweb_snapshot",
+       "post_load_results",
+       "status_code"
+      ],
+      "onyxweb_snapshot": 1,
+      "status_code": 0,
+      "url": null
+     },
+     "url": "http://93.184.216.34/one"
+    },
+    {
+     "snapshot": {
+      "final_url": "http://93.184.216.34/two",
+      "keys": [
+       "anti_bot",
+       "console_messages",
+       "elapsed_s",
+       "errors",
+       "final_url",
+       "headers",
+       "html",
+       "metadata",
+       "onyxweb_snapshot",
+       "post_load_results",
+       "status_code"
+      ],
+      "onyxweb_snapshot": 1,
+      "status_code": 0,
+      "url": null
+     },
+     "url": "http://93.184.216.34/two"
+    }
+   ],
+   "challenge": null,
+   "encoding": "zstd",
+   "status": 200,
+   "type": "application/x-ndjson"
+  }
+ ],
+ "then": 200
+}

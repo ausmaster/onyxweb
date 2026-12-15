@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for FetchConfig\nextra_headers\n  Value error, extra_headers: cannot set 'Transfer-Encoding' — Transfer-Encoding is set by chromium per HTTP framing; override is ignored. [type=value_error, input_value={'Transfer-Encoding': 'v'}, input_type=dict]",
+ "raised": "ValidationError"
+}

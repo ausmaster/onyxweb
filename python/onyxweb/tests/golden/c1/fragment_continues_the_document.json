@@ -1,0 +1,62 @@
+[
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/",
+  "headers": {
+   "x-bw": "sd"
+  },
+  "html": "<html><head></head><body><h1 id=\"h\">KEPT_STATE</h1></body></html>",
+  "post_load_results": [
+   "KEPT_STATE"
+  ],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ },
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/#abc",
+  "headers": {
+   "x-bw": "sd"
+  },
+  "html": "<html><head></head><body><h1 id=\"h\">KEPT_STATE</h1></body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ },
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/#def",
+  "headers": {
+   "x-bw": "sd"
+  },
+  "html": "<html><head></head><body><h1 id=\"h\">same-doc</h1></body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ],
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

@@ -1,0 +1,30 @@
+{
+ "code": 0,
+ "files": {
+  "page.json": {
+   "errors": [],
+   "final_url": "{base}/",
+   "html": "<html><head><meta charset=\"utf-8\"><title>CLI Page</title></head><body><p>CLI_PAGE</p><script>document.body.append('JS_' + 'RAN')</script>JS_RAN</body></html>",
+   "keys": [
+    "anti_bot",
+    "console_messages",
+    "elapsed_s",
+    "errors",
+    "final_url",
+    "headers",
+    "html",
+    "metadata",
+    "onyxweb_snapshot",
+    "post_load_results",
+    "status_code",
+    "url"
+   ],
+   "status_code": 200,
+   "url": "{base}/"
+  }
+ },
+ "headers": {},
+ "installs": [],
+ "stderr": "",
+ "stdout": ""
+}

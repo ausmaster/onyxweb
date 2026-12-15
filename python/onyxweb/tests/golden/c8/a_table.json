@@ -1,0 +1,204 @@
+{
+ "buckets": {
+  "comments": "Comments · empty",
+  "forms": "Forms · empty",
+  "iframes": "Iframes · empty",
+  "images": "Images · empty",
+  "json_ld": "JsonLd · empty",
+  "links": "Links · empty",
+  "meta": "Meta · empty",
+  "scripts": "Scripts · empty",
+  "styles": "Styles · empty"
+ },
+ "characters": 176,
+ "fetched": "Loaded · empty",
+ "fields": {
+  "comments": [
+   "text"
+  ],
+  "forms": [
+   "url",
+   "raw",
+   "method",
+   "inputs"
+  ],
+  "iframes": [
+   "where",
+   "srcdoc",
+   "url",
+   "raw"
+  ],
+  "images": [
+   "url",
+   "raw",
+   "alt"
+  ],
+  "json_ld": [
+   "data"
+  ],
+  "links": [
+   "url",
+   "raw",
+   "text"
+  ],
+  "meta": [
+   "name",
+   "content"
+  ],
+  "scripts": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "type",
+   "attrs"
+  ],
+  "styles": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "media"
+  ]
+ },
+ "finds": {
+  "td {}": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"td\" text=\"A\">",
+    "text": "A"
+   },
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"td\" text=\"B\">",
+    "text": "B"
+   }
+  ],
+  "tr {}": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"tr\" text=\"H\">",
+    "text": "H"
+   },
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"tr\" text=\"A\\tB\">",
+    "text": "A\tB"
+   }
+  ]
+ },
+ "main_text": "one\ntwo",
+ "overview": [
+  "bucket    where          n      size",
+  "──────────────────────────────────────",
+  "scripts   inline         0       0 B",
+  "          external       0         —",
+  "styles    inline         0       0 B",
+  "          external       0         —",
+  "iframes   inline         0       0 B",
+  "          external       0         —",
+  "          blank          0         —",
+  "comments                 0       0 B",
+  "forms                    0         —",
+  "meta                     0         —",
+  "json_ld                  0       0 B",
+  "links                    0         —",
+  "images                   0         —",
+  "text                            13 B",
+  "──────────────────────────────────────",
+  "total                          176 B"
+ ],
+ "published": "None",
+ "repr": "<RenderResult 176 B · 0 scripts · 0 styles · 0 forms · 0 links · 13 B text>",
+ "searches": [],
+ "selectors": {
+  "body": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"body\" text=\"H\\nA\\tB\\none\\ntwo\">",
+    "text": "H\nA\tB\none\ntwo"
+   }
+  ],
+  "html": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"html\" text=\"H\\nA\\tB\\none\\ntwo\">",
+    "text": "H\nA\tB\none\ntwo"
+   }
+  ],
+  "option": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"option\" text=\"one\">",
+    "text": "one"
+   },
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"option\" text=\"two\">",
+    "text": "two"
+   }
+  ],
+  "select": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"select\" text=\"one\\ntwo\">",
+    "text": "one\ntwo"
+   }
+  ],
+  "table": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"table\" text=\"H\\nA\\tB\">",
+    "text": "H\nA\tB"
+   }
+  ],
+  "tbody": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"tbody\" text=\"A\\tB\">",
+    "text": "A\tB"
+   }
+  ],
+  "td": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"td\" text=\"A\">",
+    "text": "A"
+   },
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"td\" text=\"B\">",
+    "text": "B"
+   }
+  ],
+  "th": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"th\" text=\"H\">",
+    "text": "H"
+   }
+  ],
+  "thead": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"thead\" text=\"H\">",
+    "text": "H"
+   }
+  ],
+  "tr": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"tr\" text=\"H\">",
+    "text": "H"
+   },
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"tr\" text=\"A\\tB\">",
+    "text": "A\tB"
+   }
+  ]
+ },
+ "sides": {},
+ "text": "H\nA\tB\none\ntwo",
+ "title": null
+}

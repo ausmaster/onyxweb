@@ -1,0 +1,19 @@
+{
+ "browsers": [],
+ "responses": [
+  {
+   "body": {
+    "error": {
+     "kind": "refused_field",
+     "message": "`post_load_scripts` is not accepted: the server never runs caller-supplied JavaScript. Remove it and send the request again.",
+     "url": null
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 400,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

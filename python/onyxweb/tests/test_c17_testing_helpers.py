@@ -1,271 +1,262 @@
-"""C17 testing helpers — ``onyxweb.testing``'s fake client acts as ``AsyncClient`` does, so code
-written against the real client can be tested without Chrome.
+"""C17 testing helpers — ``onyxweb.testing``'s fakes act as ``AsyncClient`` and its sessions do.
 
-A row names a state or an input and what any of the client's calls must then do. One test pins
-each method's signature to the real client's. ``FETCHES`` serve a page through ``fetch``,
-``fetch_all`` and ``batch``. ``LIFECYCLES`` put the fake in a state (closed, dead, failing, a
-context manager) and run every call shape through it. ``MAGIC``, ``BATCHES``, ``RECORDED`` and
-``REFUSED_CALLS`` pin the image, batch, record and validation edges. Nothing here launches Chrome.
+Code written against the real client can then be tested without Chrome. 3 general checks:
+
+- ``SHAPES``: each method a caller uses has the real class's signature, on the fake.
+
+- ``USES``: a use of a fake gives the stored outcome. A use is its pages, the state it is put
+  in, and 1 call. The outcome is what came back or what was raised, the state after, and what
+  the fake recorded.
+
+- the factory builds 1 fake per call and remembers the engines.
+
+A case is an input. Nothing here launches Chrome.
 """
 
 from __future__ import annotations
 
+from asyncio import timeout
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from inspect import iscoroutinefunction, signature
-from typing import Any
+from typing import Any, Final
 
 import pytest
-from onyxweb import (
-    AsyncClient,
-    ChromeExitedError,
-    FetchConfig,
-    FetchResult,
-    OnyxwebError,
-    RenderResult,
+from conftest import JPEG_MAGIC, PNG_MAGIC, check_stored, is_webp
+from onyxweb import AsyncClient, AsyncSession, FetchConfig, FetchResult, RenderResult
+from onyxweb.testing import FakeClient, FakeClientFactory, FakeSession
+
+URL: Final[str] = "http://example.test/page"
+LIMIT_S: Final[float] = 5.0  # the most an async test may take
+UNKNOWN_CAPTURE: Final[Any] = "invalid"  # typed loosely, as a caller's bad value arrives
+CANNED: Final[RenderResult] = RenderResult(
+    "<p>CANNED_RESULT</p>", final_url="http://example.test/final"
 )
-from onyxweb.testing import FakeClient, FakeClientFactory
-
-URL = "http://example.test/page"
-CANNED = RenderResult("<p>CANNED_RESULT</p>", final_url="http://example.test/final")
-PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-Result = RenderResult | FetchResult | bytes
-
-# Every call shape on one URL. A batch's result is its list; `_run` unwraps it.
-CALLS: dict[str, Callable[[FakeClient], Awaitable[Any]]] = {
-    "fetch": lambda f: f.fetch(URL),
-    "screenshot": lambda f: f.screenshot(URL),
-    "fetch_all": lambda f: f.fetch_all(URL),
-    "batch": lambda f: f.batch([URL]),
+# The real class and its fake, by the name the real one has.
+PAIRS: Final[dict[str, tuple[type, type]]] = {
+    "AsyncClient": (AsyncClient, FakeClient),
+    "AsyncSession": (AsyncSession, FakeSession),
 }
-# The call shapes that return a page, on any URL.
-PAGE_CALLS: dict[str, Callable[[FakeClient, str], Awaitable[Any]]] = {
-    "fetch": lambda f, u: f.fetch(u),
-    "fetch_all": lambda f, u: f.fetch_all(u),
-    "batch": lambda f, u: f.batch([u]),
-}
+SHAPES: Final[list[tuple[str, str]]] = [
+    *(
+        ("AsyncClient", name)
+        for name in (
+            "fetch",
+            "screenshot",
+            "fetch_all",
+            "batch",
+            "session",
+            "aclose",
+            "__aenter__",
+            "__aexit__",
+            "alive",
+        )
+    ),
+    *(
+        ("AsyncSession", name)
+        for name in sorted(vars(AsyncSession))
+        if not name.startswith("_") or name in ("__aenter__", "__aexit__")
+    ),
+]
 
 
-@pytest.mark.parametrize(
-    "name",
-    ["fetch", "screenshot", "fetch_all", "batch", "aclose", "__aenter__", "__aexit__", "alive"],
-)
-def test_the_fake_matches_the_real_clients_signature(name: str) -> None:
+@pytest.mark.parametrize(("real_name", "name"), SHAPES)
+def test_shapes(real_name: str, name: str) -> None:
+    """Each method a caller uses has the real class's signature, on the fake."""
+
     def shape(fn: Any) -> list[tuple[str, Any, Any]]:
-        """A callable's parameters as (name, kind, default), the part a caller depends on."""
+        """Give a callable's parameters as (name, kind, default), the part a caller depends on."""
         return [(p.name, p.kind, p.default) for p in signature(fn).parameters.values()]
 
-    real, fake = getattr(AsyncClient, name), getattr(FakeClient, name)
-    if name == "alive":  # a read-only property on both
-        assert isinstance(real, property) and isinstance(fake, property)
+    real_class, fake_class = PAIRS[real_name]
+    real, fake = getattr(real_class, name), getattr(fake_class, name, None)
+    assert fake is not None, f"{fake_class.__name__} has no {name}"
+    if isinstance(real, property):  # a read-only property on both
+        assert isinstance(fake, property)
         assert fake.fset is None
         return
     assert iscoroutinefunction(fake) == iscoroutinefunction(real)
     assert shape(fake) == shape(real)
 
 
-# Canned pages -> the URL asked for, a fragment the html must carry, and whether the very object
-# given comes back (a ready-made `RenderResult` is served as it is).
-FETCHES: dict[str, tuple[dict[str, str | RenderResult], str, str, bool]] = {
-    "canned_html": ({URL: "<p>CANNED_HTML</p>"}, URL, "CANNED_HTML", False),
-    "an_unknown_url_echoes_itself": ({}, URL, URL, False),
-    "another_url_is_not_the_canned_one": ({"http://elsewhere.test/": "<p>NO</p>"}, URL, URL, False),
-    "a_ready_made_result_is_served_as_it_is": ({URL: CANNED}, URL, "CANNED_RESULT", True),
+async def _session_fetch(fake: FakeClient) -> object:
+    """Fetch through a session opened as a context manager, as a caller writes it."""
+    async with fake.session() as session:
+        return await session.fetch(URL, wait_after_ms=5)
+
+
+async def _closed_session_fetch(fake: FakeClient) -> object:
+    session = fake.session()
+    await session.aclose()
+    return await session.fetch(URL)
+
+
+Call = Callable[[FakeClient], Awaitable[object]]
+CALLS: Final[dict[str, Call]] = {
+    "fetch": lambda f: f.fetch(URL),
+    "screenshot": lambda f: f.screenshot(URL),
+    "fetch_all": lambda f: f.fetch_all(URL),
+    "batch": lambda f: f.batch([URL]),
+    "session": _session_fetch,
 }
-
-
-@pytest.mark.parametrize("op", list(PAGE_CALLS))
-@pytest.mark.parametrize("name", list(FETCHES))
-async def test_a_page_is_served_for_the_url(name: str, op: str) -> None:
-    pages, url, says, same = FETCHES[name]
-    out = await PAGE_CALLS[op](FakeClient(pages), url)
-    page = out.html if isinstance(out, FetchResult) else out[0] if op == "batch" else out
-    assert isinstance(page, RenderResult)
-    assert says in page.html
-    if same:
-        assert page is pages[url]
-    else:
-        assert (page.final_url, page.status_code) == (url, 0)  # a fake claims no response
-    if isinstance(out, FetchResult):  # forwards its page's fields, and carries an image
-        assert (out.final_url, out.status_code) == (page.final_url, page.status_code)
-        assert out.png[:8] == PNG_MAGIC
-
-
-# State (actions on a fresh client) -> (alive, closed, what a following call raises; None: a page).
-LIFECYCLES: dict[str, tuple[tuple[str, ...], bool, bool, tuple[type[Exception], str] | None]] = {
-    "untouched": ((), True, False, None),
-    "closed": (("aclose",), False, True, (OnyxwebError, "closed")),
-    "died": (("die",), False, False, (ChromeExitedError, "exited")),
+# The state a fake is put in before its call, as the steps that put it there.
+STATES: Final[dict[str, tuple[str, ...]]] = {
+    "untouched": (),
+    "closed": ("aclose",),
+    "died": ("die",),
     # Closing a client whose Chrome is gone works, as it does for the real one.
-    "died_then_closed": (("die", "aclose"), False, True, (OnyxwebError, "closed")),
-    "used_as_a_context_manager": (("with",), False, True, (OnyxwebError, "closed")),
+    "died_then_closed": ("die", "aclose"),
+    "used_as_a_context_manager": ("with",),
     # `error` lets a test drive a caller's failure handling; clearing it lets calls succeed.
-    "the_error_knob_set": (("error",), True, False, (RuntimeError, "boom")),
-    "the_error_knob_cleared": (("error", "clear"), True, False, None),
+    "error_set": ("error",),
+    "error_cleared": ("error", "clear"),
 }
 
 
-@pytest.mark.parametrize("op", list(CALLS))
-@pytest.mark.parametrize("name", list(LIFECYCLES))
-async def test_a_client_in_any_state_answers_every_call(name: str, op: str) -> None:
-    async def run() -> Result:
-        """The call's result; a failure a batch returns in place is raised, like the others."""
-        out = await CALLS[op](fake)
-        if not isinstance(out, list):
-            return out  # type: ignore[no-any-return]
-        [item] = out
-        if isinstance(item, Exception):
-            raise item
-        return item  # type: ignore[no-any-return]
+@dataclass(frozen=True)
+class Use:
+    """A fake with these pages, put in a state, then 1 call."""
 
-    actions, alive, closed, raises = LIFECYCLES[name]
-    fake = FakeClient()
-    for action in actions:
-        if action == "aclose":
-            await fake.aclose()
-        elif action == "die":
-            fake.die()
-        elif action == "with":
-            async with fake:
-                assert fake.alive
-        elif action == "error":
-            fake.error = RuntimeError("boom")
-        else:
-            fake.error = None
-    assert (fake.alive, fake.closed) == (alive, closed)
-    if raises is None:
-        out = await run()
-        if isinstance(out, bytes):
-            assert out[:8] == PNG_MAGIC
-        else:
-            page = out.html if isinstance(out, FetchResult) else out
-            assert page.final_url == URL
-        return
-    error, says = raises
-    with pytest.raises(error, match=says) as exc:
-        await run()
-    if error is ChromeExitedError:
-        # Enriched as the real client's errors are, so callers that read them work unchanged.
-        assert (exc.value.kind, exc.value.url) == ("chrome_exited", URL)  # type: ignore[attr-defined]
+    call: Call
+    pages: dict[str, str | RenderResult] = field(default_factory=dict)
+    state: tuple[str, ...] = ()
 
 
-# Format -> whether the bytes open as that format.
-MAGIC: dict[str, Callable[[bytes], bool]] = {
-    "png": lambda b: b[:8] == PNG_MAGIC,
-    "jpeg": lambda b: b[:3] == b"\xff\xd8\xff",
-    "webp": lambda b: b[:4] == b"RIFF" and b[8:12] == b"WEBP",
+def _called(name: str, **options: Any) -> Call:
+    """Give the call of 1 method on ``URL`` with these options."""
+    return lambda fake: getattr(fake, name)(URL, **options)
+
+
+PAGES: Final[dict[str, dict[str, str | RenderResult]]] = {
+    "canned_html": {URL: "<p>CANNED_HTML</p>"},
+    "another_url_canned": {"http://elsewhere.test/": "<p>NO</p>"},
+    "ready_made_result": {URL: CANNED},
 }
 
 
-@pytest.mark.parametrize("fmt", list(MAGIC))
-@pytest.mark.parametrize("call", ["screenshot", "fetch_all"])
-async def test_an_image_comes_back_in_the_format_asked(call: str, fmt: str) -> None:
-    out = await getattr(FakeClient(), call)(URL, format=fmt)
-    assert MAGIC[fmt](out.png if call == "fetch_all" else out)
-
-
-# Name -> (URLs, capture, state before it, what comes back). A tuple of type names is the items,
-# in order; an exception type and a message is what the whole call raises.
-BATCHES: dict[str, tuple[list[str], str, str, Any]] = {
-    "html_in_order": ([URL, URL + "2", URL + "3"], "html", "", ("RenderResult",) * 3),
-    "png": ([URL, URL + "2"], "png", "", ("bytes",) * 2),
-    "both": ([URL, URL + "2"], "both", "", ("FetchResult",) * 2),
-    "empty": ([], "html", "", ()),
+USES: Final[dict[str, Use]] = {
+    # Every call in every state.
+    **{
+        f"{state}_{name}": Use(call, state=steps)
+        for state, steps in STATES.items()
+        for name, call in CALLS.items()
+    },
+    # Pages: a canned page, a URL with none, and a ready-made result served as it is.
+    **{
+        f"{pages}_{name}": Use(call, pages=served)
+        for pages, served in PAGES.items()
+        for name, call in CALLS.items()
+        if name != "screenshot"
+    },
+    # An image comes back in the format asked for.
+    **{
+        f"{name}_{fmt}": Use(_called(name, format=fmt))
+        for name in ("screenshot", "fetch_all")
+        for fmt in ("jpeg", "webp")
+    },
+    # A batch gives 1 item per URL, in order, or refuses the whole call.
+    "batch_html_in_order": Use(lambda f: f.batch([URL, URL + "2", URL + "3"])),
+    "batch_png": Use(lambda f: f.batch([URL, URL + "2"], capture="png")),
+    "batch_both": Use(lambda f: f.batch([URL, URL + "2"], capture="both")),
+    "batch_empty": Use(lambda f: f.batch([])),
     # A dead Chrome is returned in each URL's place, so the rest of a caller's loop still runs.
-    "a_dead_chrome_is_returned_in_place": (
-        [URL, URL + "2"],
-        "html",
-        "die",
-        ("ChromeExitedError",) * 2,
-    ),
-    "a_closed_client_refuses_the_whole_call": (
-        [URL],
-        "html",
-        "aclose",
-        (OnyxwebError, "closed"),
-    ),
-    "an_unknown_capture_names_the_valid_ones": (
-        [URL],
-        "invalid",
-        "",
-        (ValueError, r"capture must be 'html'\|'png'\|'both'"),
-    ),
-}
-
-
-@pytest.mark.parametrize("name", list(BATCHES))
-async def test_a_batch_returns_one_item_per_url_in_order(name: str) -> None:
-    urls, capture, state, expected = BATCHES[name]
-    fake = FakeClient()
-    if state == "die":
-        fake.die()
-    elif state == "aclose":
-        await fake.aclose()
-    if expected and isinstance(expected[0], type):
-        with pytest.raises(expected[0], match=expected[1]):
-            await fake.batch(urls, capture=capture)  # type: ignore[arg-type]
-        return
-    items = await fake.batch(urls, capture=capture)  # type: ignore[arg-type]
-    assert [type(i).__name__ for i in items] == list(expected)
-    # Each item answers for its own URL: a page by `final_url`, a failure by `url`.
-    for url, item in zip(urls, items, strict=True):
-        assert getattr(item, "final_url", getattr(item, "url", url)) == url
-
-
-# Call -> what `fetched` must hold after it: (url, the overrides the caller set).
-RECORDED: dict[
-    str, tuple[Callable[[FakeClient], Awaitable[object]], list[tuple[str, dict[str, Any]]]]
-] = {
-    "fetch": (lambda f: f.fetch(URL, wait_after_ms=700), [(URL, {"wait_after_ms": 700})]),
-    "fetch_without_overrides": (lambda f: f.fetch(URL), [(URL, {})]),
-    "screenshot": (
-        lambda f: f.screenshot(URL, format="jpeg", full_page=True),
-        [(URL, {"format": "jpeg", "full_page": True})],
-    ),
-    "fetch_all": (
-        lambda f: f.fetch_all(URL, full_page=True, format="webp", quality=50, timeout_ms=900),
-        [(URL, {"full_page": True, "format": "webp", "quality": 50, "timeout_ms": 900})],
+    "died_batch_of_2": Use(lambda f: f.batch([URL, URL + "2"]), state=("die",)),
+    "batch_unknown_capture": Use(lambda f: f.batch([URL], capture=UNKNOWN_CAPTURE)),
+    # Every call is recorded with the overrides its caller set, and only those.
+    "fetch_with_overrides": Use(lambda f: f.fetch(URL, wait_after_ms=700)),
+    "screenshot_with_overrides": Use(lambda f: f.screenshot(URL, format="jpeg", full_page=True)),
+    "fetch_all_with_overrides": Use(
+        lambda f: f.fetch_all(URL, full_page=True, format="webp", quality=50, timeout_ms=900)
     ),
     # A quality of 0 is a choice, not an absent one.
-    "fetch_all_quality_zero": (lambda f: f.fetch_all(URL, quality=0), [(URL, {"quality": 0})]),
-    "fetch_all_with_defaults": (lambda f: f.fetch_all(URL), [(URL, {})]),
-    "batch": (
-        lambda f: f.batch([URL, URL + "2"], config=FetchConfig(timeout_ms=900)),
-        [(URL, {"timeout_ms": 900}), (URL + "2", {"timeout_ms": 900})],
+    "fetch_all_quality_zero": Use(lambda f: f.fetch_all(URL, quality=0)),
+    "batch_with_config": Use(
+        lambda f: f.batch([URL, URL + "2"], config=FetchConfig(timeout_ms=900))
     ),
+    # A keyword the real client refuses is refused, so a typo fails in the test.
+    **{
+        f"{name}_unknown_keyword": Use(_called(name, nonsense=1))
+        for name in ("fetch", "screenshot", "fetch_all")
+    },
+    "session_closed": Use(_closed_session_fetch),
 }
 
 
-@pytest.mark.parametrize("name", list(RECORDED))
-async def test_every_call_is_recorded_with_its_overrides(name: str) -> None:
-    call, expected = RECORDED[name]
-    fake = FakeClient()
-    await call(fake)
-    assert fake.fetched == expected
+def _image(data: bytes) -> str:
+    """Give the format an image's opening bytes name."""
+    if data[:8] == PNG_MAGIC:
+        return "png"
+    if data[:3] == JPEG_MAGIC:
+        return "jpeg"
+    return "webp" if is_webp(data) else "unknown"
 
 
-# Call -> the message a keyword the real client would reject raises, so a typo fails in the test.
-REFUSED_CALLS: dict[str, tuple[Callable[[FakeClient], Awaitable[object]], str]] = {
-    "fetch": (lambda f: f.fetch(URL, nonsense=1), "unknown fetch kwarg: 'nonsense'"),
-    "screenshot": (
-        lambda f: f.screenshot(URL, nonsense=1),
-        "unknown screenshot kwarg: 'nonsense'",
-    ),
-    "fetch_all": (lambda f: f.fetch_all(URL, nonsense=1), "unknown fetch kwarg: 'nonsense'"),
-}
+def _shown(value: object, pages: dict[str, str | RenderResult]) -> object:
+    """Give what a call returned or raised, as plain data."""
+    if isinstance(value, BaseException):
+        return {
+            "raised": type(value).__name__,
+            "message": str(value),
+            **{fact: getattr(value, fact) for fact in ("kind", "url") if hasattr(value, fact)},
+        }
+    if isinstance(value, list):
+        return [_shown(item, pages) for item in value]
+    if isinstance(value, bytes):
+        return {"image": _image(value)}
+    if isinstance(value, FetchResult):
+        page = value.html
+        # It forwards its page's fields rather than keeping copies.
+        assert (value.final_url, value.status_code) == (page.final_url, page.status_code)
+        return {"page": _shown(page, pages), "image": _image(value.png)}
+    assert isinstance(value, RenderResult)
+    return {
+        "html": value.html,
+        "final_url": value.final_url,
+        "status_code": value.status_code,
+        "served_as_given": any(value is page for page in pages.values()),
+    }
 
 
-@pytest.mark.parametrize("name", list(REFUSED_CALLS))
-async def test_an_unknown_keyword_is_refused_as_the_real_client_does(name: str) -> None:
-    call, says = REFUSED_CALLS[name]
-    with pytest.raises(TypeError, match=says):
-        await call(FakeClient())
+@pytest.mark.parametrize("name", list(USES))
+async def test_uses(name: str) -> None:
+    """A use of a fake gives its stored outcome, state after the call, and record of calls."""
+    use = USES[name]
+    fake = FakeClient(use.pages)
+    async with timeout(LIMIT_S):
+        outcome = await _outcome(fake, use)
+    shown = {
+        "outcome": _shown(outcome, use.pages),
+        "alive": fake.alive,
+        "closed": fake.closed,
+        "fetched": [[url, overrides] for url, overrides in fake.fetched],
+        "sessions": [
+            {"fetched": [[url, o] for url, o in s.fetched], "closed": s.closed}
+            for s in fake.sessions
+        ],
+    }
+    check_stored("c17", name, shown)
 
 
-async def test_the_factory_builds_one_fake_per_call_and_remembers_the_engines() -> None:
-    """A test passes the factory where the real code builds a client for an engine.
+async def _outcome(fake: FakeClient, use: Use) -> object:
+    """Put the fake in the input's state, then make its call; give what came back or raised."""
+    for step in use.state:
+        if step == "aclose":
+            await fake.aclose()
+        elif step == "die":
+            fake.die()
+        elif step == "with":
+            async with fake:
+                assert fake.alive
+        else:
+            fake.error = RuntimeError("boom") if step == "error" else None
+    try:
+        return await use.call(fake)
+    except Exception as error:  # noqa: BLE001  # what a caller would catch is the outcome
+        return error
 
-    New test: the factory is a second object, not a state of the client the tables above run.
-    """
+
+async def test_factory() -> None:
+    """The factory builds 1 fake per call, each with its pages and error, and remembers engines."""
     boom = RuntimeError("boom")
     factory = FakeClientFactory(pages={URL: "<p>FROM_FACTORY</p>"}, error=boom)
     shell, full = factory("shell"), factory("full")
@@ -274,4 +265,5 @@ async def test_the_factory_builds_one_fake_per_call_and_remembers_the_engines() 
     assert shell is not full
     assert shell.error is boom
     shell.error = None
-    assert "FROM_FACTORY" in (await shell.fetch(URL)).html
+    async with timeout(LIMIT_S):
+        assert "FROM_FACTORY" in (await shell.fetch(URL)).html

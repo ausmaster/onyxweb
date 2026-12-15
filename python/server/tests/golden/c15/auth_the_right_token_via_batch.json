@@ -1,0 +1,95 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {},
+    {}
+   ],
+   "engine": "full",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": [
+    {
+     "snapshot": {
+      "final_url": "http://93.184.216.34/one",
+      "keys": [
+       "anti_bot",
+       "console_messages",
+       "elapsed_s",
+       "errors",
+       "final_url",
+       "headers",
+       "html",
+       "metadata",
+       "onyxweb_snapshot",
+       "post_load_results",
+       "status_code"
+      ],
+      "onyxweb_snapshot": 1,
+      "status_code": 0,
+      "url": null
+     },
+     "url": "http://93.184.216.34/one"
+    },
+    {
+     "snapshot": {
+      "final_url": "http://93.184.216.34/two",
+      "keys": [
+       "anti_bot",
+       "console_messages",
+       "elapsed_s",
+       "errors",
+       "final_url",
+       "headers",
+       "html",
+       "metadata",
+       "onyxweb_snapshot",
+       "post_load_results",
+       "status_code"
+      ],
+      "onyxweb_snapshot": 1,
+      "status_code": 0,
+      "url": null
+     },
+     "url": "http://93.184.216.34/two"
+    }
+   ],
+   "challenge": null,
+   "encoding": "zstd",
+   "status": 200,
+   "type": "application/x-ndjson"
+  },
+  {
+   "body": {
+    "engines": {
+     "full": true
+    },
+    "stats": {
+     "egress_evictions": 0,
+     "egress_held": 0,
+     "egress_places": 0,
+     "egress_refusals": 0,
+     "egress_turned_away": 0,
+     "egress_waiting": 0,
+     "failures": {},
+     "held_bytes": 0,
+     "held_pages": 0,
+     "max_sessions": 16,
+     "requests": 2,
+     "restarts": 0,
+     "retries": 0,
+     "sessions": 0
+    },
+    "status": "ok"
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 200,
+   "type": "application/json"
+  }
+ ],
+ "then": null
+}

@@ -1,0 +1,19 @@
+{
+ "code": 0,
+ "files": {},
+ "headers": {},
+ "installs": [],
+ "stderr": "",
+ "stdout": {
+  "commands": [
+   "page"
+  ],
+  "errors": [],
+  "options": [
+   "--help",
+   "-h",
+   "-m"
+  ],
+  "program": "usage: python -m onyxweb page"
+ }
+}

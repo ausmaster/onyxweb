@@ -1,0 +1,65 @@
+{
+ "value": {
+  "bypass_anti_bot": true,
+  "capture_console_level": "all",
+  "chrome.args": [
+   "--table"
+  ],
+  "chrome.engine": "full",
+  "chrome.headless": false,
+  "chrome.path": "/nonexistent/chrome",
+  "chrome.sandbox": false,
+  "chrome.user_data_dir": "/tmp/onyxweb-table",
+  "concurrency": 3,
+  "emulation.geolocation": [
+   1.5,
+   2.5
+  ],
+  "emulation.javascript_enabled": false,
+  "emulation.locale": "fr-FR",
+  "emulation.prefers_color_scheme": "dark",
+  "emulation.timezone": "Asia/Tokyo",
+  "hash_navigation": "continue",
+  "include.iframes": true,
+  "include.shadow_dom": true,
+  "network.block_urls": [
+   "*://*/*.png"
+  ],
+  "network.disable_cache": true,
+  "network.download_bps": 1000,
+  "network.extra_headers.X-Table": "1",
+  "network.ignore_https_errors": false,
+  "network.latency_ms": 5.0,
+  "network.offline": true,
+  "network.proxy": "http://127.0.0.1:9",
+  "network.proxy_bypass_list": "<-loopback>",
+  "network.upload_bps": 1000,
+  "network.user_agent": "Table/1.0",
+  "network.user_agent_metadata": {
+   "architecture": "x86",
+   "bitness": null,
+   "brands": null,
+   "form_factors": null,
+   "full_version_list": null,
+   "mobile": false,
+   "model": "",
+   "platform": "Windows",
+   "platform_version": "",
+   "wow64": false
+  },
+  "scripts.on_load": [
+   "1"
+  ],
+  "timeout.launch_ms": 1234,
+  "timeout.navigation_ms": 1234,
+  "timeout.queue_ms": 1234,
+  "timeout.screenshot_ms": 1234,
+  "viewport.device_scale_factor": 2.0,
+  "viewport.height": 480,
+  "viewport.mobile": true,
+  "viewport.width": 640,
+  "wait_after_ms": 7,
+  "wait_after_post_load_ms": 7,
+  "wait_until": "domcontentloaded"
+ }
+}

@@ -1,0 +1,13 @@
+{
+ "answer": "cannot connect to 127.0.0.1:{port}\n",
+ "dialled": [
+  [
+   "127.0.0.1",
+   "{port}"
+  ]
+ ],
+ "lookups": 1,
+ "marked": false,
+ "origin_saw": [],
+ "status": 502
+}

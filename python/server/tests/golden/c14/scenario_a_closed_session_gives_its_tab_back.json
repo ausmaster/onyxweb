@@ -1,0 +1,21 @@
+{
+ "closed": [
+  true,
+  false
+ ],
+ "count_after_close": 0,
+ "tabs": [
+  {
+   "closed": true,
+   "served": [
+    "https://example.com/a"
+   ]
+  },
+  {
+   "closed": false,
+   "served": [
+    "https://example.com/b"
+   ]
+  }
+ ]
+}

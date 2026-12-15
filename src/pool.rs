@@ -942,18 +942,20 @@ async fn open_page(
                     })
                     .collect::<Vec<_>>()
                     .join(" ");
-                // Stamped under the lock, so the list keeps the order of its times: the console
-                // and the error listener run as separate tasks.
+                // The time is Chrome's own, from the event. The console and the error listener
+                // run as separate tasks, so messages arrive out of the page's order. Each
+                // message goes in at the place its time gives it.
+                let timestamp = *evt.timestamp.inner() / 1000.0;
                 let mut held = cm_cl.lock();
-                let timestamp = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs_f64())
-                    .unwrap_or(0.0);
-                held.push(ConsoleMessageRs {
-                    kind: kind.to_string(),
-                    text,
-                    timestamp,
-                });
+                let at = held.partition_point(|m| m.timestamp <= timestamp);
+                held.insert(
+                    at,
+                    ConsoleMessageRs {
+                        kind: kind.to_string(),
+                        text,
+                        timestamp,
+                    },
+                );
             }
         });
 
@@ -973,18 +975,18 @@ async fn open_page(
                     .as_ref()
                     .and_then(|o| o.description.clone())
                     .unwrap_or_else(|| det.text.clone());
-                // Stamped under the lock, so the list keeps the order of its times: the console
-                // and the error listener run as separate tasks.
+                // Chrome's own time, and the place it gives: see the console listener above.
+                let timestamp = *evt.timestamp.inner() / 1000.0;
                 let mut held = cm_cl.lock();
-                let timestamp = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs_f64())
-                    .unwrap_or(0.0);
-                held.push(ConsoleMessageRs {
-                    kind: "error".to_string(),
-                    text,
-                    timestamp,
-                });
+                let at = held.partition_point(|m| m.timestamp <= timestamp);
+                held.insert(
+                    at,
+                    ConsoleMessageRs {
+                        kind: "error".to_string(),
+                        text,
+                        timestamp,
+                    },
+                );
             }
         });
 

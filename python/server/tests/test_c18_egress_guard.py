@@ -38,14 +38,16 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from functools import wraps
 from gc import collect, disable, enable, isenabled
-from ipaddress import ip_address
+from ipaddress import IPv4Address, ip_address
 from logging import DEBUG, INFO
+from re import sub
 from threading import Thread, get_ident
 from time import monotonic
 from tracemalloc import get_traced_memory, start, stop
 from typing import Any, Final, Literal, ParamSpec, Self
 
 import pytest
+from conftest import check_stored
 from onyxweb import FetchResult, OnyxwebError, RenderResult
 from onyxweb_server.core import (
     CoreConfig,
@@ -75,63 +77,63 @@ else:
     RLIM_INFINITY = -1  # a number for the rows to name; a core on Windows reads no limit
 
 _SCHEME = "only http and https"
-# URL -> fragment of the refusal. A refusal names the fix, so each is checked for it too.
-REFUSED: dict[str, str] = {
-    "file:///etc/passwd": _SCHEME,
-    "ftp://example.com/": _SCHEME,
-    "data:text/html,x": _SCHEME,
-    "javascript:alert(1)": _SCHEME,
-    "about:blank": _SCHEME,
-    "http://": "no host",
-    "http://user:pass@93.184.216.34/": "credentials",
-    "http://user@93.184.216.34/": "credentials",
-    "http://127.0.0.1/": "private",
-    "http://localhost:8080/": "private",
-    "http://[::1]/": "private",
-    "http://0.0.0.0/": "private",
-    "http://10.0.0.1/": "private",
-    "http://172.16.0.1/": "private",
-    "http://192.168.1.1/": "private",
-    "http://100.64.0.1/": "private",  # carrier-grade NAT: not global, not "private" either
-    "http://169.254.169.254/latest/meta-data/": "private",
-    "http://224.0.0.1/": "private",
-    "http://[fe80::1]/": "private",
-    "http://[fc00::1]/": "private",
-    # 127.0.0.1 in disguise: none of these is an IP literal to Python, and Chrome reads them all.
-    "http://[::ffff:127.0.0.1]/": "private",
-    "http://[::ffff:a9fe:a9fe]/": "private",
-    "http://2130706433/": "private",
-    "http://0177.0.0.1/": "private",
-    "http://0x7f.0.0.1/": "private",
-    "http://127.1/": "private",
-}
-
+# URLs a caller may ask for. 127.0.0.1 in disguise is in it too: none of those is an IP literal
+# to Python, and Chrome reads them all.
+GUARD: Final[tuple[str, ...]] = (
+    "file:///etc/passwd",
+    "ftp://example.com/",
+    "data:text/html,x",
+    "javascript:alert(1)",
+    "about:blank",
+    "http://",
+    "http://user:pass@93.184.216.34/",
+    "http://user@93.184.216.34/",
+    "http://127.0.0.1/",
+    "http://localhost:8080/",
+    "http://[::1]/",
+    "http://0.0.0.0/",
+    "http://10.0.0.1/",
+    "http://172.16.0.1/",
+    "http://192.168.1.1/",
+    "http://100.64.0.1/",  # carrier-grade NAT: not global, not "private" either
+    "http://169.254.169.254/latest/meta-data/",
+    "http://224.0.0.1/",
+    "http://[fe80::1]/",
+    "http://[fc00::1]/",
+    "http://[::ffff:127.0.0.1]/",
+    "http://[::ffff:a9fe:a9fe]/",
+    "http://2130706433/",
+    "http://0177.0.0.1/",
+    "http://0x7f.0.0.1/",
+    "http://127.1/",
+    "http://internal.example/",
+    "http://mixed.example/",
+    "http://meta.example/",
+    "http://gone.example/",
+    "http://93.184.216.34/",
+    "https://8.8.8.8/dns",
+    "http://[2606:4700:4700::1111]/x",
+    "http://public.example/",
+)
 # A hostname -> the addresses it resolves to (a fake resolver, so no DNS is needed).
-HOSTS: dict[str, list[str]] = {
+HOSTS: Final[dict[str, list[str]]] = {
     "internal.example": ["10.1.2.3"],
-    "mixed.example": ["93.184.216.34", "10.1.2.3"],  # one private answer is enough to refuse
+    "mixed.example": ["93.184.216.34", "10.1.2.3"],  # 1 private answer is enough to refuse
     "meta.example": ["169.254.169.254"],
     "public.example": ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"],
     "gone.example": [],
 }
-# URL -> the fragment of its refusal, or None when it must be accepted. A refusal names the fix.
-GUARD: dict[str, str | None] = {
-    **REFUSED,
-    "http://internal.example/": "private",
-    "http://mixed.example/": "private",
-    "http://meta.example/": "private",
-    "http://gone.example/": "cannot resolve",
-    "http://93.184.216.34/": None,
-    "https://8.8.8.8/dns": None,
-    "http://[2606:4700:4700::1111]/x": None,
-    "http://public.example/": None,
-}
 
 
-@pytest.mark.parametrize("url", list(GUARD))
-def test_the_url_guard_refuses_what_is_not_public(
-    monkeypatch: pytest.MonkeyPatch, url: str
-) -> None:
+def _named(url: str) -> str:
+    """Give a URL as a stored file's name."""
+    return sub(r"\W+", "_", url).strip("_")
+
+
+@pytest.mark.parametrize("url", GUARD, ids=_named)
+def test_guard(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    """A URL is accepted, or refused with a message that names the fix, as stored."""
+    assert len({_named(u) for u in GUARD}) == len(GUARD), "2 URLs share a stored file"
     real = socket.getaddrinfo
 
     def fake(name: str, *args: Any, **kwargs: Any) -> Any:
@@ -145,16 +147,21 @@ def test_the_url_guard_refuses_what_is_not_public(
         ]
 
     monkeypatch.setattr(socket, "getaddrinfo", fake)
-    says = GUARD[url]
-    if says is None:
+    try:
         check_url(url)
-        return
-    with pytest.raises(Refused) as exc:
-        check_url(url)
-    message = str(exc.value)
-    assert exc.value.code == "refused_url"
-    assert says in message, message
-    assert "public" in message or "http" in message, "the refusal doesn't say what to do"
+    except Refused as refusal:
+        message = str(refusal)
+        assert "public" in message or "http" in message, "the refusal doesn't say what to do"
+        # Python 3.13 and later print an IPv4-mapped address dotted, 3.11 in hex (finding 6).
+        message = sub(
+            r"\(::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\)",
+            lambda m: f"(::ffff:{IPv4Address(int(m[1], 16) << 16 | int(m[2], 16))})",
+            message,
+        )
+        shown: dict[str, Any] = {"refused": refusal.code, "message": message}
+    else:
+        shown = {"refused": None}
+    check_stored("c18", f"guard_{_named(url)}", shown)
 
 
 HOSTS_PROXY = {
@@ -203,9 +210,7 @@ SPELLINGS: Final[dict[str, Spelling]] = {
     "the_same_name_in_capitals_with_a_dot": Spelling(
         "xn--bcher-kva.test.:443", "https://BÜCHER.test./"
     ),
-    "a_name_already_in_punycode": Spelling(
-        "xn--bcher-kva.test:443", "https://xn--bcher-kva.test/"
-    ),
+    "a_name_already_in_punycode": Spelling("xn--bcher-kva.test:443", "https://xn--bcher-kva.test/"),
     "an_ipv6_literal": Spelling(
         "[2606:4700:4700::1111]:8443", "https://[2606:4700:4700::1111]:8443/"
     ),
@@ -240,9 +245,7 @@ SPELLINGS: Final[dict[str, Spelling]] = {
     # A name of hex letters is a name: `cafe` is not 0.0.202.254.
     "a_name_of_hex_letters": Spelling("0.0.202.254:443", "https://cafe/", same=False),
     # glibc's `inet_aton` stops at whitespace and would read this as 1.1.1.1; it is no address.
-    "an_ipv4_literal_with_text_after_it": Spelling(
-        "1.1.1.1:443", "https://1.1.1.1 x/", same=False
-    ),
+    "an_ipv4_literal_with_text_after_it": Spelling("1.1.1.1:443", "https://1.1.1.1 x/", same=False),
     # The proxy writes the target a request names compressed too.
     "an_ipv6_literal_the_request_wrote_out": Spelling(
         "[2606:4700:4700:0:0:0:0:1111]:8443", "https://[2606:4700:4700::1111]:8443/"
@@ -482,9 +485,8 @@ class Connects:
         self.calls: list[tuple[str, int]] = []
         self._port = port
 
-    async def __call__(
-        self, host: str, port: int
-    ) -> tuple[StreamReader, StreamWriter]:
+    async def __call__(self, host: str, port: int) -> tuple[StreamReader, StreamWriter]:
+        """Record the connection, then open it on loopback, to `port` when given."""
         self.calls.append((host, port))
         return await open_connection("127.0.0.1", self._port or port)
 
@@ -573,113 +575,79 @@ _ALLOW: dict[str, Callable[[Any], bool]] = {
 
 @dataclass(frozen=True)
 class Req:
-    """One request to the proxy, the world it runs in, and everything that must come of it."""
+    """1 request to the proxy, and the world it runs in."""
 
     raw: str  # the request head ({port} is the origin's); an origin-form line is a bad request
-    status: int = 200
     allow: str = "public"  # the address rule: public (the real one), local (127.0.0.1) or any
     origin: str = "http"  # http, echo, or down (a closed port)
     resolver: str = "fake"  # fake, or rebinding (public the first time, private after)
     body: bytes = b""
-    refused: bool = False  # a marked 403, counted, with no connection made
-    sees: tuple[bytes, ...] = ()  # what the origin's request must carry
-    never: tuple[bytes, ...] = ()  # and must not
-    tunnel: tuple[bytes, ...] = ()  # messages that must come back unchanged after a 200
-    dialled: tuple[tuple[str, int], ...] | None = None  # outbound connections, when it matters
-    lookups: int | None = None  # how often a name may be resolved, when it matters
+    tunnel: tuple[bytes, ...] = ()  # messages sent after a 200, each to come back unchanged
 
 
-def _to(host: str, connect: bool = True, **kw: Any) -> Req:
-    """A refusal aimed at `host` as a CONNECT (or a plain GET) on the origin's port."""
+def _to(host: str, *, connect: bool = True) -> Req:
+    """Aim a request at `host` as a CONNECT (or a plain GET) on the origin's port."""
     line = (
         f"CONNECT {host}:{{port}} HTTP/1.1" if connect else f"GET http://{host}:{{port}}/x HTTP/1.1"
     )
-    return Req(line + "\r\nHost: x\r\n\r\n", 403, refused=True, dialled=(), **kw)
+    return Req(line + "\r\nHost: x\r\n\r\n")
 
 
 _BASE = "GET http://127.0.0.1:{port}/a/b?q=1 HTTP/1.1\r\n"
-REQUESTS: dict[str, Req] = {
-    # --- a target that is not public is refused before any connection ----------------------------
+REQUESTS: Final[dict[str, Req]] = {
+    # A target that is not public is refused before any connection.
     "connect_to_loopback": _to("127.0.0.1"),
     "connect_to_ipv6_loopback": _to("[::1]"),
     "connect_to_a_private_range": _to("10.0.0.5"),
     "connect_to_link_local_metadata": _to("169.254.169.254"),
-    "connect_to_unspecified": _to("0.0.0.0"),
+    "connect_to_unspecified": _to("0.0.0.0"),  # noqa: S104  # the input under test
     "connect_to_a_name_that_resolves_private": _to("internal.test"),
-    # One private answer among public ones is enough to refuse.
+    # 1 private answer among public ones is enough to refuse.
     "connect_to_mixed_answers": _to("mixed.test"),
     "get_to_loopback": _to("127.0.0.1", connect=False),
     "get_to_metadata": _to("169.254.169.254", connect=False),
     "get_to_a_name_that_resolves_private": _to("internal.test", connect=False),
-    # --- a request that is not well formed gets an error, not a hang ----------------------------
-    "garbage": Req("hello\r\n\r\n", 400, allow="any", dialled=()),
-    "a_request_line_of_two_parts": Req("GET /\r\n\r\n", 400, allow="any", dialled=()),
-    "a_request_in_origin_form": Req(
-        "GET /path HTTP/1.1\r\nHost: x\r\n\r\n", 400, allow="any", dialled=()
-    ),
-    "an_unsupported_scheme": Req(
-        "GET ftp://example.com/ HTTP/1.1\r\n\r\n", 400, allow="any", dialled=()
-    ),
-    "an_absolute_https_uri": Req(
-        "GET https://example.com/ HTTP/1.1\r\n\r\n", 400, allow="any", dialled=()
-    ),
-    "connect_without_a_port": Req(
-        "CONNECT example.com HTTP/1.1\r\n\r\n", 400, allow="any", dialled=()
-    ),
-    "connect_to_port_zero": Req(
-        "CONNECT example.com:0 HTTP/1.1\r\n\r\n", 400, allow="any", dialled=()
-    ),
-    "connect_to_a_port_too_big": Req(
-        "CONNECT example.com:70000 HTTP/1.1\r\n\r\n", 400, allow="any", dialled=()
-    ),
+    # A request that is not well formed gets an error, not a hang.
+    "garbage": Req("hello\r\n\r\n", allow="any"),
+    "a_request_line_of_two_parts": Req("GET /\r\n\r\n", allow="any"),
+    "a_request_in_origin_form": Req("GET /path HTTP/1.1\r\nHost: x\r\n\r\n", allow="any"),
+    "an_unsupported_scheme": Req("GET ftp://example.com/ HTTP/1.1\r\n\r\n", allow="any"),
+    "an_absolute_https_uri": Req("GET https://example.com/ HTTP/1.1\r\n\r\n", allow="any"),
+    "connect_without_a_port": Req("CONNECT example.com HTTP/1.1\r\n\r\n", allow="any"),
+    "connect_to_port_zero": Req("CONNECT example.com:0 HTTP/1.1\r\n\r\n", allow="any"),
+    "connect_to_a_port_too_big": Req("CONNECT example.com:70000 HTTP/1.1\r\n\r\n", allow="any"),
     "a_head_too_long": Req(
-        "GET http://x/ HTTP/1.1\r\nX: " + "a" * 40_000 + "\r\n\r\n", 431, allow="any", dialled=()
+        "GET http://x/ HTTP/1.1\r\nX: " + "a" * 40_000 + "\r\n\r\n", allow="any"
     ),
-    "a_name_that_does_not_resolve": Req(
-        "CONNECT nx.test:443 HTTP/1.1\r\n\r\n", 502, allow="any", dialled=()
-    ),
+    "a_name_that_does_not_resolve": Req("CONNECT nx.test:443 HTTP/1.1\r\n\r\n", allow="any"),
     # A public address that is down is the origin's fault, not a refusal.
     "an_origin_that_refuses_the_connection": Req(
-        "CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n", 502, allow="local", origin="down"
+        "CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n", allow="local", origin="down"
     ),
-    # --- a plain request reaches the origin in origin form, on a connection of its own ----------
+    # A plain request reaches the origin in origin form, on a connection of its own.
     "origin_form_and_close": Req(
         _BASE + "Host: 127.0.0.1:{port}\r\nProxy-Connection: keep-alive\r\nAccept: */*\r\n\r\n",
         allow="local",
-        sees=(b"GET /a/b?q=1 HTTP/1.1", b"Connection: close", b"Accept: */*", b"Host: 127.0.0.1:"),
-        never=(b"http://", b"Proxy-Connection"),
     ),
     "keep_alive_is_replaced_by_close": Req(
-        _BASE + "Host: x\r\nConnection: keep-alive\r\n\r\n",
-        allow="local",
-        sees=(b"Connection: close",),
-        never=(b"keep-alive",),
+        _BASE + "Host: x\r\nConnection: keep-alive\r\n\r\n", allow="local"
     ),
     "the_fragment_is_dropped": Req(
-        "GET http://127.0.0.1:{port}/p#frag HTTP/1.1\r\nHost: x\r\n\r\n",
-        allow="local",
-        sees=(b"GET /p HTTP/1.1",),
+        "GET http://127.0.0.1:{port}/p#frag HTTP/1.1\r\nHost: x\r\n\r\n", allow="local"
     ),
     "an_empty_path_is_a_slash": Req(
-        "GET http://127.0.0.1:{port} HTTP/1.1\r\nHost: x\r\n\r\n",
-        allow="local",
-        sees=(b"GET / HTTP/1.1",),
+        "GET http://127.0.0.1:{port} HTTP/1.1\r\nHost: x\r\n\r\n", allow="local"
     ),
     "a_body_is_forwarded": Req(
         "POST http://127.0.0.1:{port}/submit HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n",
         allow="local",
         body=b"body",
-        sees=(b"POST /submit HTTP/1.1", b"body"),
     ),
     # A protocol upgrade must keep its Connection header, or the origin never switches.
     "an_upgrade_keeps_its_connection_header": Req(
-        _BASE + "Host: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
-        allow="local",
-        sees=(b"Upgrade: websocket", b"Connection: Upgrade"),
-        never=(b"Connection: close",),
+        _BASE + "Host: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", allow="local"
     ),
-    # --- a CONNECT is a pipe once it is answered ------------------------------------------------
-    # The second message is large enough to cross several reads.
+    # A CONNECT is a pipe once it is answered. The second message crosses several reads.
     "a_connect_tunnels_bytes_both_ways": Req(
         "CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n",
         allow="local",
@@ -693,14 +661,17 @@ REQUESTS: dict[str, Req] = {
         origin="echo",
         resolver="rebinding",
         tunnel=(b"hi",),
-        dialled=(("93.184.216.34", 443),),
-        lookups=1,
     ),
 }
 
 
 @pytest.mark.parametrize("name", list(REQUESTS))
-async def test_a_request_through_the_proxy_gets_its_answer_and_effects(name: str) -> None:
+async def test_request(name: str) -> None:
+    """A request through the proxy keeps the proxy's rules, and gives its stored outcome.
+
+    The rules: a refused or malformed request reaches no origin, and a refusal is marked and
+    counted exactly when it is 1. A tunnel carries each message back unchanged.
+    """
     row = REQUESTS[name]
     resolves = Resolves(rebinding=row.resolver == "rebinding")
     async with Upstream.serving(row.origin) as origin:
@@ -709,42 +680,39 @@ async def test_a_request_through_the_proxy_gets_its_answer_and_effects(name: str
         url = await proxy.start()
         host, port = url.removeprefix("http://").rsplit(":", 1)
         reader, writer = await open_connection(host, int(port))
+        rest = b""
         try:
             writer.write(row.raw.replace("{port}", str(origin.port)).encode() + row.body)
             await writer.drain()
             head = await wait_for(reader.readuntil(b"\r\n\r\n"), 5)
-            assert int(head.split(b" ", 2)[1]) == row.status, head
-            assert (REFUSED_HEADER in head) == row.refused
-            if row.tunnel:
-                for message in row.tunnel:
-                    writer.write(message)
-                    await writer.drain()
-                    assert await wait_for(reader.readexactly(len(message)), 5) == message
-            else:
-                rest = b""
+            status = int(head.split(b" ", 2)[1])
+            for message in row.tunnel if status == 200 else ():
+                writer.write(message)
+                await writer.drain()
+                assert await wait_for(reader.readexactly(len(message)), 5) == message
+            if not row.tunnel:
                 while chunk := await wait_for(reader.read(65536), 5):
                     rest += chunk  # returns only once the proxy closes the connection
-                if row.status == 200:
-                    assert rest.endswith(b"ok"), rest
         finally:
             writer.close()
             await proxy.aclose()
-        if row.status == 403 or row.status == 400 or row.status == 431:
-            assert origin.connections == 0, "the origin was reached"
-        if row.sees or row.never:
-            [seen] = origin.requests
-            for fragment in row.sees:
-                assert fragment in seen, seen
-            for fragment in row.never:
-                assert fragment not in seen, seen
-        assert proxy.refusals == int(row.refused)
-        if row.dialled is not None:
-            assert connects.calls == list(row.dialled), "the proxy dialled something else"
-        if row.lookups is not None:
-            assert len(resolves.calls) == row.lookups, "the name was resolved more than once"
+    marked = REFUSED_HEADER in head
+    if status in (400, 403, 431):
+        assert origin.connections == 0, "the origin was reached"
+    assert proxy.refusals == int(marked) == int(status == 403), "a refusal unmarked or uncounted"
+    own = str(origin.port)
+    shown = {
+        "status": status,
+        "marked": marked,
+        "answer": rest.decode(errors="replace")[-40:].replace(own, "{port}"),
+        "origin_saw": [r.decode(errors="replace").replace(own, "{port}") for r in origin.requests],
+        "dialled": [[h, "{port}" if p == origin.port else p] for h, p in connects.calls],
+        "lookups": len(resolves.calls),
+    }
+    check_stored("c18", f"request_{name}", shown)
 
 
-async def test_a_closed_proxy_takes_no_more_connections() -> None:
+async def test_closed_proxy() -> None:
     """Closing stops the listener, and starting or closing twice is harmless.
 
     New test: nothing else ends a proxy, and a row is one request on a running one.
@@ -1249,9 +1217,7 @@ async def test_verdict_memory(monkeypatch: pytest.MonkeyPatch) -> None:
             assert tunnel.status == 403, tunnel.head
 
         def remembered() -> list[int]:
-            return [
-                n for n in (1, 2, 3, 4, 9) if verdicts.gave("refused", f"https://10.0.0.{n}/")
-            ]
+            return [n for n in (1, 2, 3, 4, 9) if verdicts.gave("refused", f"https://10.0.0.{n}/")]
 
         await refuse(9)  # the fetch's own target, refused first
         # 2 more fetches of the same host end: 1 closes its set, 1 drops it unclosed
@@ -1879,9 +1845,10 @@ ATTACKS: dict[str, Attack] = {
 
 @pytest.mark.parametrize("op", ["fetch", "batch", "fetch_all"])
 @pytest.mark.parametrize("name", list(ATTACKS))
-async def test_a_browser_cannot_reach_a_private_host_through_the_core(
+async def test_browser_attacks(
     httpserver: HTTPServer, secret: HTTPServer, datagrams: Datagrams, name: str, op: str
 ) -> None:
+    """A page through each op never reaches the internal host, and ends as its row says."""
     row = ATTACKS[name]
     origin = f"http://127.0.0.2:{secret.port}"
     httpserver.expect_request("/page").respond_with_data(
@@ -1895,17 +1862,7 @@ async def test_a_browser_cannot_reach_a_private_host_through_the_core(
     httpserver.expect_request("/go_tls").respond_with_data(
         "", status=302, headers={"Location": f"https://127.0.0.2:{secret.port}/secret"}
     )
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        closed = sock.getsockname()[1]
-    start = (
-        row.start.replace("{secret}", origin)
-        .replace("{secret_port}", str(secret.port))
-        .replace("{closed_port}", str(closed))
-    )
-    if start.startswith("/"):
-        # By IP: `localhost` also resolves to ::1, which the test's allow rule refuses.
-        start = f"http://127.0.0.1:{httpserver.port}{start}"
+    start = _start_url(row, origin, secret.port, httpserver.port)
     # The test origin (127.0.0.1) and public addresses are reachable; the guard is off because the
     # test server is loopback, so the proxy is what stands between the browser and the secret.
     proxy = EgressProxy(is_allowed=_ALLOW["reachable"])
@@ -1946,6 +1903,22 @@ async def test_a_browser_cannot_reach_a_private_host_through_the_core(
         assert proxy.refusals >= 1, "the proxy never saw the attempt, so this proves nothing"
     elif not row.udp:  # STUN may also try TURN-style TCP through the proxy, which it refuses
         assert proxy.refusals == 0
+
+
+def _start_url(row: Attack, origin: str, secret_port: int, public_port: int) -> str:
+    """Give the URL a row's fetch starts at, its placeholders filled in."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        closed = sock.getsockname()[1]
+    start = (
+        row.start.replace("{secret}", origin)
+        .replace("{secret_port}", str(secret_port))
+        .replace("{closed_port}", str(closed))
+    )
+    if start.startswith("/"):
+        # By IP: `localhost` also resolves to ::1, which the test's allow rule refuses.
+        start = f"http://127.0.0.1:{public_port}{start}"
+    return start
 
 
 @pytest.mark.parametrize("op", ["fetch", "batch", "fetch_all"])
@@ -2189,9 +2162,7 @@ async def test_naming(httpserver: HTTPServer, name: str, op: Literal["fetch", "b
     # to ::1, which the test's allow rule refuses.
     own = closed if row.start == "down" else httpserver.port
     url = (
-        f"https://127.0.0.1:{own}/"
-        if row.start == "down"
-        else f"http://127.0.0.1:{own}{row.start}"
+        f"https://127.0.0.1:{own}/" if row.start == "down" else f"http://127.0.0.1:{own}{row.start}"
     )
     gate = Gate(own if row.steps else 0)
     async with Upstream.serving("echo") as elsewhere:

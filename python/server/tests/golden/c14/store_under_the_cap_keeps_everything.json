@@ -1,0 +1,10 @@
+{
+ "gone": {},
+ "held": [
+  "alpha",
+  "beta"
+ ],
+ "held_bytes": 71,
+ "held_pages": 2,
+ "refused": {}
+}

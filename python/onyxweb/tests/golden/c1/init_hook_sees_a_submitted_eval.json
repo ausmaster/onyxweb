@@ -1,0 +1,32 @@
+[
+ {
+  "console": [
+   [
+    "error",
+    "FINDING:eval:console.error('PAYLOAD_RAN')"
+   ],
+   [
+    "error",
+    "PAYLOAD_RAN"
+   ]
+  ],
+  "errors": [
+   "FINDING:eval:console.error('PAYLOAD_RAN')",
+   "PAYLOAD_RAN"
+  ],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body><form id=\"f\" onsubmit=\"window.eval(this.q.value); return false\"><input name=\"q\"><button type=\"submit\">Go</button></form></body></html>",
+  "post_load_results": [
+   null
+  ],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

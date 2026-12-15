@@ -1,30 +1,32 @@
-"""C6 API shapes — one input through any call shape gives the same result.
+"""C6 API shapes — 1 input through any call shape gives the same result.
 
-Sync and async methods share one Rust implementation per operation, and the
-module-level functions, ``batch`` and ``fetch_all`` wrap the same capture. So
-``SHAPES`` fetches one local page through every shape and compares each result
-to ``Client.fetch``'s: HTML, title, status, headers, cookies, console,
-post-load results, body hashes and anti-bot verdict. A shape that returns a
-``FetchResult`` must also forward its fields and carry a viewport-sized image.
-A result saved to a snapshot and loaded again is one more shape: it reads the same
-without Chrome. The fixture keeps a ``Client``, an ``AsyncClient`` and the module's
-default clients open together, so every row also runs beside other clients.
+Sync and async methods share 1 Rust implementation per operation, and the module-level
+functions, ``batch`` and ``fetch_all`` wrap the same capture. 3 general checks:
 
-``PARALLEL`` drives one slow page through threads, ``gather`` and
-``batch``; the server counts requests in flight, which must reach, and never
-pass, the client's ``concurrency``.
+- ``SHAPES``: every shape gives ``Client.fetch``'s page, read through every view, and every
+  shape that captures an image gives a viewport-sized PNG. A result saved and loaded again is
+  1 more shape.
+
+- ``PARALLEL``: calls driven at once through 1 client reach the client's ``concurrency`` and
+  never pass it. Each gives its own result or its own failure. The server counts requests in
+  flight.
+
+- An awaited fetch leaves the event loop free.
+
+A case is an input. A capture mode ``batch`` refuses is a written test.
 """
 
 from __future__ import annotations
 
-from asyncio import gather, run, sleep
+from asyncio import gather, run, sleep, timeout  # noqa: TID251  # the ticker's sleeps are the input
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from struct import unpack
 from threading import Lock
-from time import perf_counter, sleep as time_sleep
-from typing import Any, Literal
+from time import perf_counter
+from time import sleep as time_sleep
+from typing import Any, Final, Literal, cast
 
 import pytest
 from conftest import PNG_MAGIC, reloaded
@@ -46,33 +48,27 @@ from onyxweb.records import PAGE_BUCKETS
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
 
-VIEWPORT = (1200, 800)  # ViewportConfig default, so every screenshot is this size
-SLOW_S = 0.3  # server delay on the parallel page, so requests overlap
-DEFAULT_CONCURRENCY = 16  # ClientConfig default, used by the module-level clients
-
-# The console text is assembled at runtime, so the script source can't supply it.
-_PAGE = (
+VIEWPORT: Final[tuple[int, int]] = (1200, 800)  # ViewportConfig's default, so every image's size
+SLOW_S: Final[float] = 0.3  # how long the slow page takes, so requests overlap
+DEFAULT_CONCURRENCY: Final[int] = 16  # ClientConfig's default, which the module functions use
+LIMIT_S: Final[float] = 30.0  # the most an async test may take
+# The console text is put together at run time, so the script's source cannot supply it.
+_PAGE: Final[str] = (
     "<html><head><title>Shape Page</title></head><body><p>one</p><p>two</p>"
     "<script>console.error('SHAPE_' + 'ERROR')</script></body></html>"
 )
-CONFIG = FetchConfig(
+CONFIG: Final[FetchConfig] = FetchConfig(
     post_load_scripts=["document.title + '/' + document.querySelectorAll('p').length"]
 )
 
 Result = RenderResult | FetchResult | bytes | Exception
-
-
-@dataclass(frozen=True)
-class Clients:
-    """The two client classes, open side by side."""
-
-    sync: Client
-    aio: AsyncClient
+Kind = Literal["sync", "async"]
+PoolFor = Callable[[Kind, int], Any]  # a client of this kind with this concurrency
 
 
 @dataclass
 class Gauge:
-    """Counts requests the slow page is serving at once."""
+    """Counts the requests the slow page is serving at once."""
 
     now: int = 0
     peak: int = 0
@@ -92,12 +88,13 @@ class Gauge:
 
 @pytest.fixture(scope="module")
 def gauge() -> Gauge:
+    """Give the gauge the slow page reports to."""
     return Gauge()
 
 
 @pytest.fixture(scope="module")
 def server(gauge: Gauge) -> Iterator[HTTPServer]:
-    # Threaded, so slow requests from parallel tabs overlap on the server.
+    """Serve the shape page and the slow page, on threads so slow requests overlap."""
     with HTTPServer(threaded=True) as s:
         s.expect_request("/shape").respond_with_response(
             Response(
@@ -111,18 +108,27 @@ def server(gauge: Gauge) -> Iterator[HTTPServer]:
 
 
 @pytest.fixture(scope="module")
-def clients() -> Iterator[Clients]:
-    sync = Client(concurrency=1)
-    aio = AsyncClient(concurrency=1)
-    try:
-        yield Clients(sync, aio)
-    finally:
-        sync.close()
-        run(aio.aclose())
+def pool_for() -> Iterator[PoolFor]:
+    """Give the client of a kind and a concurrency, launched once a module."""
+    made: dict[tuple[Kind, int], Client | AsyncClient] = {}
+
+    def _pool(kind: Kind, concurrency: int) -> Client | AsyncClient:
+        if (kind, concurrency) not in made:
+            made[kind, concurrency] = (Client if kind == "sync" else AsyncClient)(
+                concurrency=concurrency
+            )
+        return made[kind, concurrency]
+
+    yield _pool
+    for client in made.values():
+        if isinstance(client, Client):
+            client.close()
+        else:
+            run(client.aclose())
 
 
 def _signature(r: RenderResult) -> dict[str, object]:
-    """Everything a fetch reports that doesn't vary between two fetches of one page."""
+    """Give everything a fetch reports that does not vary between 2 fetches of 1 page."""
     m = r.metadata
     return {
         "html": r.html,
@@ -145,10 +151,10 @@ def _signature(r: RenderResult) -> dict[str, object]:
 
 
 @pytest.fixture(scope="module")
-def baseline(clients: Clients, server: HTTPServer) -> dict[str, object]:
-    """``Client.fetch`` of the page — the result every shape must reproduce."""
-    r = clients.sync.fetch(server.url_for("/shape"), config=CONFIG)
-    # Positive controls: the signature carries each thing a shape could drop.
+def baseline(pool_for: PoolFor, server: HTTPServer) -> dict[str, object]:
+    """Give ``Client.fetch``'s signature of the page, which every shape must reproduce."""
+    r = pool_for("sync", 1).fetch(server.url_for("/shape"), config=CONFIG)
+    # The signature carries each thing a shape could drop.
     assert r.title == "Shape Page"
     assert r.headers["x-bw"] == "shape"
     assert r.headers.cookies == {"sid": "xyz"}
@@ -158,8 +164,9 @@ def baseline(clients: Clients, server: HTTPServer) -> dict[str, object]:
 
 
 def _png_size(data: bytes) -> tuple[int, int]:
+    """Give a PNG's width and height, read from its header."""
     assert data[:8] == PNG_MAGIC
-    width, height = unpack(">II", data[16:24])  # IHDR
+    width, height = unpack(">II", data[16:24])
     return width, height
 
 
@@ -172,82 +179,55 @@ async def _only(results: Awaitable[list[Result]]) -> Result:
     return one
 
 
-# Shape -> (call, result type). Each call takes the clients, the page URL and CONFIG.
-Call = Callable[[Clients, str, FetchConfig], Awaitable[Result]]
-SHAPES: dict[str, tuple[Call, type]] = {
-    "client_fetch": (
-        lambda c, url, cfg: _ready(c.sync.fetch(url, config=cfg)),
-        RenderResult,
+# A shape takes the client maker and the page's URL, and gives what a caller gets back.
+Shape = Callable[[PoolFor, str], Awaitable[Result]]
+SHAPES: Final[dict[str, Shape]] = {
+    "client_fetch": lambda c, url: _ready(c("sync", 1).fetch(url, config=CONFIG)),
+    "client_fetch_all": lambda c, url: _ready(c("sync", 1).fetch_all(url, config=CONFIG)),
+    "client_screenshot": lambda c, url: _ready(c("sync", 1).screenshot(url)),
+    "client_batch_html": lambda c, url: _ready(c("sync", 1).batch([url], config=CONFIG)[0]),
+    "client_batch_both": lambda c, url: _ready(
+        c("sync", 1).batch([url], capture="both", config=CONFIG)[0]
     ),
-    "client_fetch_all": (
-        lambda c, url, cfg: _ready(c.sync.fetch_all(url, config=cfg)),
-        FetchResult,
+    "client_batch_png": lambda c, url: _ready(c("sync", 1).batch([url], capture="png")[0]),
+    "client_batch_generator": lambda c, url: _ready(
+        c("sync", 1).batch((u for u in [url]), config=CONFIG)[0]
     ),
-    "client_batch_html": (
-        lambda c, url, cfg: _ready(c.sync.batch([url], config=cfg)[0]),
-        RenderResult,
+    "client_batch_tuple": lambda c, url: _ready(c("sync", 1).batch((url,), config=CONFIG)[0]),
+    "snapshot_round_trip": lambda c, url: _ready(reloaded(c("sync", 1).fetch(url, config=CONFIG))),
+    "async_client_fetch": lambda c, url: c("async", 1).fetch(url, config=CONFIG),
+    "async_client_fetch_all": lambda c, url: c("async", 1).fetch_all(url, config=CONFIG),
+    "async_client_screenshot": lambda c, url: c("async", 1).screenshot(url),
+    "async_client_batch_html": lambda c, url: _only(c("async", 1).batch([url], config=CONFIG)),
+    "async_client_batch_both": lambda c, url: _only(
+        c("async", 1).batch([url], capture="both", config=CONFIG)
     ),
-    "client_batch_both": (
-        lambda c, url, cfg: _ready(c.sync.batch([url], capture="both", config=cfg)[0]),
-        FetchResult,
+    "async_client_batch_png": lambda c, url: _only(c("async", 1).batch([url], capture="png")),
+    "async_client_batch_generator": lambda c, url: _only(
+        c("async", 1).batch((u for u in [url]), config=CONFIG)
     ),
-    "client_batch_generator": (
-        lambda c, url, cfg: _ready(c.sync.batch((u for u in [url]), config=cfg)[0]),
-        RenderResult,
-    ),
-    "client_batch_tuple": (
-        lambda c, url, cfg: _ready(c.sync.batch((url,), config=cfg)[0]),
-        RenderResult,
-    ),
-    "snapshot_round_trip": (
-        lambda c, url, cfg: _ready(reloaded(c.sync.fetch(url, config=cfg))),
-        RenderResult,
-    ),
-    "async_client_fetch": (
-        lambda c, url, cfg: c.aio.fetch(url, config=cfg),
-        RenderResult,
-    ),
-    "async_client_fetch_all": (
-        lambda c, url, cfg: c.aio.fetch_all(url, config=cfg),
-        FetchResult,
-    ),
-    "async_client_batch_html": (
-        lambda c, url, cfg: _only(c.aio.batch([url], config=cfg)),
-        RenderResult,
-    ),
-    "async_client_batch_both": (
-        lambda c, url, cfg: _only(c.aio.batch([url], capture="both", config=cfg)),
-        FetchResult,
-    ),
-    "module_fetch": (
-        lambda c, url, cfg: _ready(fetch(url, config=cfg)),
-        RenderResult,
-    ),
-    "module_fetch_all": (
-        lambda c, url, cfg: _ready(fetch_all(url, config=cfg)),
-        FetchResult,
-    ),
-    "module_afetch": (
-        lambda c, url, cfg: afetch(url, config=cfg),
-        RenderResult,
-    ),
-    "module_afetch_all": (
-        lambda c, url, cfg: afetch_all(url, config=cfg),
-        FetchResult,
-    ),
+    "module_fetch": lambda _c, url: _ready(fetch(url, config=CONFIG)),
+    "module_fetch_all": lambda _c, url: _ready(fetch_all(url, config=CONFIG)),
+    "module_screenshot": lambda _c, url: _ready(screenshot(url)),
+    "module_afetch": lambda _c, url: afetch(url, config=CONFIG),
+    "module_afetch_all": lambda _c, url: afetch_all(url, config=CONFIG),
+    "module_ascreenshot": lambda _c, url: ascreenshot(url),
 }
 
 
 @pytest.mark.parametrize("name", list(SHAPES))
-async def test_shape_matches_client_fetch(
-    clients: Clients, server: HTTPServer, baseline: dict[str, object], name: str
+async def test_shapes(
+    pool_for: PoolFor, server: HTTPServer, baseline: dict[str, object], name: str
 ) -> None:
-    call, returns = SHAPES[name]
-    out = await call(clients, server.url_for("/shape"), CONFIG)
-    assert isinstance(out, returns), repr(out)
+    """Every shape gives ``Client.fetch``'s page, and a viewport-sized PNG when it captures 1.
+
+    A ``FetchResult`` forwards its page's fields rather than keeping copies.
+    """
+    async with timeout(LIMIT_S):
+        out = await SHAPES[name](pool_for, server.url_for("/shape"))
+    assert isinstance(out, RenderResult | FetchResult | bytes), repr(out)
     if isinstance(out, FetchResult):
         page = out.html
-        # A FetchResult forwards its page's fields rather than keeping copies.
         assert (out.errors, out.console_messages) == (page.errors, page.console_messages)
         assert (out.final_url, out.status_code) == (page.final_url, page.status_code)
         assert out.elapsed_s == page.elapsed_s
@@ -255,68 +235,50 @@ async def test_shape_matches_client_fetch(
         assert out.anti_bot == page.anti_bot
         assert _png_size(out.png) == VIEWPORT
         out = page
-    assert isinstance(out, RenderResult)
-    assert _signature(out) == baseline
-
-
-# Image-only shapes -> call; each returns the image bytes.
-ImageCall = Callable[[Clients, str], Awaitable[Result]]
-IMAGE_SHAPES: dict[str, ImageCall] = {
-    "client_screenshot": lambda c, url: _ready(c.sync.screenshot(url)),
-    "client_batch_png": lambda c, url: _ready(c.sync.batch([url], capture="png")[0]),
-    "async_client_screenshot": lambda c, url: c.aio.screenshot(url),
-    "async_client_batch_png": lambda c, url: _only(c.aio.batch([url], capture="png")),
-    "module_screenshot": lambda c, url: _ready(screenshot(url)),
-    "module_ascreenshot": lambda c, url: ascreenshot(url),
-}
-
-
-@pytest.mark.parametrize("name", list(IMAGE_SHAPES))
-async def test_image_shape_returns_a_viewport_png(
-    clients: Clients, server: HTTPServer, name: str
-) -> None:
-    out = await IMAGE_SHAPES[name](clients, server.url_for("/shape"))
-    assert isinstance(out, bytes), repr(out)
-    assert _png_size(out) == VIEWPORT
-
-
-@pytest.mark.parametrize("aio", [False, True], ids=["client", "async_client"])
-async def test_batch_edges(clients: Clients, server: HTTPServer, aio: bool) -> None:
-    """An empty batch is an empty list; an unknown capture mode names the valid ones."""
-    url = server.url_for("/shape")
-    names_the_modes = r"capture must be 'html'\|'png'\|'both'"
-    if aio:
-        assert await clients.aio.batch([]) == []
-        with pytest.raises(ValueError, match=names_the_modes):
-            await clients.aio.batch([url], capture="invalid")  # type: ignore[arg-type]
+    if isinstance(out, bytes):
+        assert _png_size(out) == VIEWPORT
     else:
-        assert clients.sync.batch([]) == []
-        with pytest.raises(ValueError, match=names_the_modes):
-            clients.sync.batch([url], capture="invalid")  # type: ignore[arg-type]
+        assert _signature(out) == baseline
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+async def test_capture_refused(pool_for: PoolFor, server: HTTPServer, kind: Kind) -> None:
+    """A capture mode ``batch`` does not know is refused, and the error names the known ones."""
+    client, url = pool_for(kind, 1), server.url_for("/shape")
+
+    async def refuse() -> None:
+        """Ask ``batch`` for the unknown capture, and await what the async client gives."""
+        got = client.batch([url], capture="invalid")
+        if kind == "async":
+            await got
+
+    async with timeout(LIMIT_S):
+        with pytest.raises(ValueError, match=r"capture must be 'html'\|'png'\|'both'"):
+            await refuse()
 
 
 @dataclass(frozen=True)
 class Parallel:
-    """Calls driven at once through one client, and how."""
+    """Calls driven at once through 1 client, and how."""
 
     drive: Literal["threads", "gather", "batch", "abatch", "module_gather"]
     calls: int
     concurrency: int = DEFAULT_CONCURRENCY
     workers: int = 0  # Python threads, for the "threads" drive
-    one_fails: bool = False  # one call goes to a refused port
-    queue_ms: int | None = None  # the client's queue timeout, well under the wait a URL queues for
+    one_fails: bool = False  # 1 call goes to a refused port
+    queue_ms: int | None = None  # the client's queue timeout, well under a queued URL's wait
 
     @property
     def peak(self) -> int:
-        """Requests in flight at once: the callers, capped by the pool."""
+        """Give the requests in flight at once: the callers, capped by the pool."""
         callers = self.workers if self.drive == "threads" else self.calls
         return min(callers, self.calls - self.one_fails, self.concurrency)
 
 
-PARALLEL: dict[str, Parallel] = {
+PARALLEL: Final[dict[str, Parallel]] = {
     "threads_1_on_1": Parallel("threads", calls=2, concurrency=1, workers=1),
     "threads_4_on_4": Parallel("threads", calls=8, concurrency=4, workers=4),
-    # Eight overlapping fetches from eight threads: the GIL is released while one runs.
+    # 8 overlapping fetches from 8 threads: the GIL is released while 1 runs.
     "threads_8_on_8": Parallel("threads", calls=8, concurrency=8, workers=8),
     "threads_16_capped_at_4": Parallel("threads", calls=16, concurrency=4, workers=16),
     "threads_one_failure": Parallel("threads", 12, concurrency=4, workers=12, one_fails=True),
@@ -328,6 +290,8 @@ PARALLEL: dict[str, Parallel] = {
     # A batch queues every URL on purpose, so a queue timeout must not fail its tail.
     "batch_ignores_the_queue_timeout": Parallel("batch", calls=8, concurrency=2, queue_ms=100),
     "abatch_ignores_the_queue_timeout": Parallel("abatch", calls=8, concurrency=2, queue_ms=100),
+    "empty_batch": Parallel("batch", calls=0, concurrency=1),
+    "empty_abatch": Parallel("abatch", calls=0, concurrency=1),
 }
 
 
@@ -338,33 +302,40 @@ def _settle(fetch: Callable[[str], RenderResult], url: str) -> Result:
         return e
 
 
-async def _drive(row: Parallel, urls: list[str]) -> list[Any]:
+async def _drive(row: Parallel, client: Client | AsyncClient, urls: list[str]) -> list[Any]:
+    """Make the row's calls at once, the way it names, and give their results in order."""
     if row.drive == "module_gather":
         return list(await gather(*map(afetch, urls), return_exceptions=True))
-    if row.drive in ("gather", "abatch"):
-        async with AsyncClient(
-            concurrency=row.concurrency, queue_timeout_ms=row.queue_ms
-        ) as ac:
-            if row.drive == "abatch":
-                return await ac.batch(urls)
-            return list(await gather(*map(ac.fetch, urls), return_exceptions=True))
-    with Client(concurrency=row.concurrency, queue_timeout_ms=row.queue_ms) as c:
-        if row.drive == "batch":
-            return c.batch(urls)
-        with ThreadPoolExecutor(max_workers=row.workers) as pool:
-            return list(pool.map(lambda u: _settle(c.fetch, u), urls))
+    if row.drive == "abatch":
+        return list(await cast("AsyncClient", client).batch(urls))
+    if row.drive == "gather":
+        aio = cast("AsyncClient", client)
+        return list(await gather(*map(aio.fetch, urls), return_exceptions=True))
+    sync = cast("Client", client)
+    if row.drive == "batch":
+        return list(sync.batch(urls))
+    with ThreadPoolExecutor(max_workers=row.workers) as pool:
+        return list(pool.map(lambda u: _settle(sync.fetch, u), urls))
 
 
 @pytest.mark.parametrize("name", list(PARALLEL))
-async def test_parallel_calls_fill_the_pool_and_no_more(
-    server: HTTPServer, gauge: Gauge, refused_url: str, name: str
+async def test_parallel(
+    pool_for: PoolFor, server: HTTPServer, gauge: Gauge, refused_url: str, name: str
 ) -> None:
+    """Calls at once fill the pool and never pass it, and each gives its own result."""
     row = PARALLEL[name]
     urls = [server.url_for("/slow")] * row.calls
     if row.one_fails:
         urls[row.calls // 2] = refused_url
+    client = pool_for("async" if row.drive in ("gather", "abatch") else "sync", row.concurrency)
+    before = client.config.snapshot()
+    client.update_config(queue_timeout_ms=row.queue_ms)
     gauge.peak = 0
-    results = await _drive(row, urls)
+    try:
+        async with timeout(LIMIT_S):
+            results = await _drive(row, client, urls)
+    finally:
+        client.update_config(config=before)
     assert len(results) == row.calls
     for url, r in zip(urls, results, strict=True):
         if url == refused_url:
@@ -376,11 +347,8 @@ async def test_parallel_calls_fill_the_pool_and_no_more(
     assert gauge.peak == row.peak
 
 
-async def test_a_fetch_leaves_the_event_loop_free(clients: Clients, server: HTTPServer) -> None:
-    """An awaited fetch yields the loop: other coroutines keep running meanwhile.
-
-    Not a result comparison, so no table above can express it.
-    """
+async def test_event_loop(pool_for: PoolFor, server: HTTPServer) -> None:
+    """An awaited fetch yields the loop: other coroutines keep running meanwhile."""
     stamps: list[float] = []
 
     async def ticker() -> None:
@@ -389,10 +357,11 @@ async def test_a_fetch_leaves_the_event_loop_free(clients: Clients, server: HTTP
             stamps.append(perf_counter())
 
     async def timed_fetch() -> float:
-        await clients.aio.fetch(server.url_for("/slow"), wait_after_ms=300)
+        await pool_for("async", 1).fetch(server.url_for("/slow"), wait_after_ms=300)
         return perf_counter()
 
-    _, done = await gather(ticker(), timed_fetch())
+    async with timeout(LIMIT_S):
+        _, done = await gather(ticker(), timed_fetch())
     # A blocked loop would let the ticks run only after the fetch returned.
     during = sum(stamp < done for stamp in stamps)
     assert during >= 5, f"only {during} of 10 ticks ran while the fetch was in flight"

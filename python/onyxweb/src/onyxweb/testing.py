@@ -2,8 +2,8 @@
 
 ``FakeClient`` stands in for `AsyncClient`: it serves canned pages, records what it was asked
 for, and can be told to fail, close or die. It offers the calls a caller needs (``fetch``,
-``screenshot``, ``fetch_all``, ``batch``, ``aclose``, ``alive``), each with the real client's
-signature. Import it by full module path::
+``screenshot``, ``fetch_all``, ``batch``, ``session``, ``aclose``, ``alive``), each with the
+real client's signature. Import it by full module path::
 
     from onyxweb.testing import FakeClient, FakeClientFactory
 
@@ -69,6 +69,14 @@ class FakeSession:
 
     async def aclose(self) -> None:
         """Alias of `close`, as `AsyncClient` has."""
+        await self.close()
+
+    async def __aenter__(self) -> Self:
+        """Give this session, for ``async with``."""
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        """Close this session on leaving the ``async with`` block."""
         await self.close()
 
 

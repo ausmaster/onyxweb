@@ -1,0 +1,4 @@
+{
+ "message": "5 validation errors for UserAgentMetadata\nplatform\n  Field required [type=missing, input_value={}, input_type=dict]\nplatform_version\n  Field required [type=missing, input_value={}, input_type=dict]\narchitecture\n  Field required [type=missing, input_value={}, input_type=dict]\nmodel\n  Field required [type=missing, input_value={}, input_type=dict]\nmobile\n  Field required [type=missing, input_value={}, input_type=dict]",
+ "raised": "ValidationError"
+}

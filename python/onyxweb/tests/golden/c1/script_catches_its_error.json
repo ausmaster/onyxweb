@@ -1,0 +1,27 @@
+[
+ {
+  "console": [
+   [
+    "error",
+    "caught: BOOM"
+   ]
+  ],
+  "errors": [
+   "caught: BOOM"
+  ],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body><div id=\"after\" data-ran=\"yes\"></div></body></html>",
+  "post_load_results": [
+   null
+  ],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

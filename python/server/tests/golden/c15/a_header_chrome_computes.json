@@ -1,0 +1,19 @@
+{
+ "browsers": [],
+ "responses": [
+  {
+   "body": {
+    "error": {
+     "kind": "refused_option",
+     "message": "extra_headers: cannot set 'Host' — chromium computes Host from the request URL; setExtraHTTPHeaders override is ignored.",
+     "url": "http://93.184.216.34/ok"
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 400,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

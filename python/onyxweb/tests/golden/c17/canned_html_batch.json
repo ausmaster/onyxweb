@@ -1,0 +1,19 @@
+{
+ "alive": true,
+ "closed": false,
+ "fetched": [
+  [
+   "http://example.test/page",
+   {}
+  ]
+ ],
+ "outcome": [
+  {
+   "final_url": "http://example.test/page",
+   "html": "<p>CANNED_HTML</p>",
+   "served_as_given": false,
+   "status_code": 0
+  }
+ ],
+ "sessions": []
+}

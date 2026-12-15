@@ -911,6 +911,7 @@ name = "onyxweb"
 version = "0.3.3"
 dependencies = [
  "chromiumoxide",
+ "ego-tree",
  "env_logger",
  "futures",
  "libc",

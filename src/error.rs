@@ -59,12 +59,10 @@ pub enum OnyxError {
         wait_until: &'static str,
     },
 
-    #[error("post_load_scripts[{index}]: {source}")]
-    PostLoadScript {
-        index: usize,
-        #[source]
-        source: Box<OnyxError>,
-    },
+    /// A post-load script failed. `detail` is what the page threw, as its console shows it,
+    /// or the fault that stopped the script.
+    #[error("post_load_scripts[{index}]: {detail}")]
+    PostLoadScript { index: usize, detail: String },
 
     /// A CDP-level timeout (chromiumoxide's `Request timed out`) — distinct
     /// from `NavigationTimeout` (onyxweb's own lifecycle wait). Both map to

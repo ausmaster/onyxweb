@@ -1,0 +1,26 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {
+     "format": "jpeg",
+     "quality": 40
+    }
+   ],
+   "engine": "full",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": {
+    "image": "jpeg"
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 200,
+   "type": "image/jpeg"
+  }
+ ],
+ "then": 200
+}

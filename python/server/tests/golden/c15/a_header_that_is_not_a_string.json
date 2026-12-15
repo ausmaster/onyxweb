@@ -1,0 +1,19 @@
+{
+ "browsers": [],
+ "responses": [
+  {
+   "body": {
+    "error": {
+     "kind": "invalid_request",
+     "message": "body.headers.a: Input should be a valid string",
+     "url": null
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 422,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

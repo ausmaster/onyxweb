@@ -1,33 +1,41 @@
-"""C2 response metadata — a server response maps to the page's status, headers and hashes.
+"""C2 response metadata — a response maps to the page's status, headers, hashes and certificate.
 
-``ROWS`` serves a small site per row and names the metadata the fetch must report.
-Every row also checks the invariants that hold for any response: the hashes match
-Python's ``hashlib`` / ``mmh3`` over the same bytes, ``content_length`` is the
-rendered body's UTF-8 length, the raw header block has BBOT's canonical shape, and
-only the main frame speaks for the page. These feed BBOT's ``HTTP_RESPONSE``.
+2 general checks over ``CORPUS``, each reading 1 fetch of every input:
+
+- the response the fetch reports equals the stored one: status, URLs, redirect hops,
+  headers, cookies, certificate and text. Only the main frame speaks for the page.
+
+- any response keeps the invariants. Its hashes match ``hashlib`` and ``mmh3`` over the same
+  bytes, and ``content_length`` is the rendered body's UTF-8 length. Its raw header block
+  holds every header in BBOT's shape, and a saved and loaded result reports the same.
+
+A case is an input. These facts feed BBOT's ``HTTP_RESPONSE``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from dataclasses import dataclass, field
-from datetime import datetime
+import json
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
 from hashlib import md5, sha256
-from urllib.parse import urlparse
+from typing import Any, Final
 
 import pytest
-from conftest import reloaded
-from mmh3 import hash
-from onyxweb import Client, RenderResult
+from conftest import ClientFor, check_stored, reloaded
+from mmh3 import hash as mmh3_hash
+from onyxweb import RenderResult
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Response
 
-LOOPBACK = ("127.0.0.1", "::1")
+LOOPBACK: Final[tuple[str, ...]] = ("127.0.0.1", "::1")
+# Left out of the stored response: they change with the run or the test server's version.
+UNSTORED: Final[tuple[str, ...]] = ("remote_port", "elapsed_s")
+_FRAME: Final[str] = "<iframe src='{}'></iframe>"
 
 
 @dataclass(frozen=True)
 class Page:
-    """One response a row's site serves."""
+    """1 response a site serves."""
 
     status: int = 200
     body: str = "<html><body>ok</body></html>"
@@ -35,49 +43,41 @@ class Page:
 
 
 @dataclass(frozen=True)
-class Row:
-    """A site (path → page; the fetch starts at the first) and what the fetch reports."""
+class Site:
+    """The pages an origin serves, by path; the fetch starts at the first.
 
-    site: dict[str, Page]
-    status: int = 200
-    status_text: str = "OK"
-    final: str | None = None  # final path; the start path when None
-    chain: tuple[tuple[str, int], ...] = ()  # (path, status) of each redirect hop
-    present: dict[str, str] = field(default_factory=dict)  # header → value, any case
-    absent: tuple[str, ...] = ()  # headers the page must not report
-    cookies: dict[str, str] = field(default_factory=dict)
-    shows: str | None = None  # text the rendered page contains
+    ``url`` is a URL with no origin behind it, fetched instead of a site.
+    """
+
+    pages: dict[str, Page]
+    secure: bool = False  # served over TLS, with a certificate no authority signed
     wait_after_ms: int = 0
+    url: str = ""
 
 
-_FRAME = "<iframe src='{}'></iframe>"
-ROWS: dict[str, Row] = {
-    "plain": Row(
-        # Non-ASCII, so hashes and content_length must count UTF-8 bytes.
+CORPUS: Final[dict[str, Site]] = {
+    # Non-ASCII, so the hashes and content_length must count UTF-8 bytes.
+    "plain": Site(
         {
             "/": Page(
                 body="<html><body>hello — éèê</body></html>",
                 headers=(("X-Custom-Header", "onyxweb"), ("Server", "test-srv")),
             )
-        },
-        present={"X-Custom-Header": "onyxweb", "Server": "test-srv"},
-        absent=("Nonexistent-Header",),
-        shows="hello — éèê",
+        }
     ),
-    # content_length and hashes cover the rendered body, not the bytes served.
-    "js_changed_body": Row(
+    # content_length and the hashes cover the rendered body, not the bytes served.
+    "js_changed_body": Site(
         {
             "/": Page(
                 body="<html><body><script>document.body.innerHTML += '<p>added</p>'"
                 "</script></body></html>"
             )
         },
-        shows="<p>added</p>",
         wait_after_ms=100,
     ),
-    "not_found": Row({"/missing": Page(status=404)}, status=404, status_text="NOT FOUND"),
-    # Set-Cookie arrives only via extraInfo; CDP joins several with "\n".
-    "cookies": Row(
+    "not_found": Site({"/missing": Page(status=404)}),
+    # Set-Cookie arrives only through extraInfo; CDP joins several with "\n".
+    "cookies": Site(
         {
             "/": Page(
                 headers=(
@@ -85,32 +85,24 @@ ROWS: dict[str, Row] = {
                     ("Set-Cookie", "theme=dark; Path=/; Max-Age=3600"),
                 )
             )
-        },
-        cookies={"sid": "abc123", "theme": "dark"},
+        }
     ),
-    "redirect_chain": Row(
+    "redirect_chain": Site(
         {
             "/a": Page(status=302, headers=(("Location", "/b"),)),
             "/b": Page(status=301, headers=(("Location", "/c"),)),
             "/c": Page(body="<html><body>done</body></html>"),
-        },
-        final="/c",
-        chain=(("/a", 302), ("/b", 301)),
-        shows="done",
+        }
     ),
     # Hops share a CDP request id; a hop's headers must not bind to the final response.
-    "redirect_hop_headers": Row(
+    "redirect_hop_headers": Site(
         {
             "/hop": Page(status=302, headers=(("Location", "/final"), ("X-Hop", "redirect"))),
             "/final": Page(headers=(("X-Hop", "final"),)),
-        },
-        final="/final",
-        chain=(("/hop", 302),),
-        present={"X-Hop": "final"},
-        absent=("Location",),
+        }
     ),
-    # Subframe documents report ResourceType::Document too; none may speak for the page.
-    "iframes_cannot_speak_for_the_page": Row(
+    # Frame documents are documents too; none may speak for the page.
+    "frames": Site(
         {
             "/": Page(
                 body="<html><body><h1>MAIN</h1>"
@@ -125,108 +117,112 @@ ROWS: dict[str, Row] = {
             "/frame-hop": Page(status=302, headers=(("Location", "/land"),)),
             "/land": Page(body="<html><body>landed</body></html>"),
         },
-        present={"X-Main": "yes"},
-        absent=("X-Frame-Only",),
-        shows="MAIN",
         wait_after_ms=500,
     ),
+    # ``cert_info`` comes from CDP's ``securityDetails``.
+    "https": Site({"/": Page(body="<html><body>secure</body></html>")}, secure=True),
+    # No origin: no status, no headers, no certificate; the invariants still hold.
+    "data_url": Site({}, url="data:text/html,<html><body>x</body></html>"),
 }
 
-
-@pytest.fixture(scope="module")
-def client() -> Iterator[Client]:
-    with Client(concurrency=1) as c:
-        yield c
+Fetched = tuple[RenderResult, Callable[[str], str]]  # the result, and how to name its addresses
 
 
-def _check_invariants(r: RenderResult) -> None:
+def _serve(server: HTTPServer, site: Site) -> None:
+    for path, page in site.pages.items():
+        server.expect_request(path).respond_with_response(
+            Response(
+                page.body,
+                status=page.status,
+                headers=list(page.headers),
+                content_type="text/html; charset=utf-8",  # else Chrome reads Windows-1252
+            )
+        )
+
+
+@pytest.fixture(
+    scope="module",
+    # The checks of 1 input run on 1 worker, so the input is fetched once.
+    params=[pytest.param(name, marks=pytest.mark.xdist_group(f"c2-{name}")) for name in CORPUS],
+)
+def fetched(
+    request: pytest.FixtureRequest,
+    make_httpserver: HTTPServer,
+    secure_server: HTTPServer,
+    client_for: ClientFor,
+) -> Fetched:
+    """Fetch 1 input once, for every check that reads it."""
+    site = CORPUS[request.param]
+    server = secure_server if site.secure else make_httpserver
+    server.clear()
+    _serve(server, site)
+    url = site.url or server.url_for(next(iter(site.pages)))
+    base = server.url_for("").rstrip("/")
+    return client_for("shell", {}).fetch(url, wait_after_ms=site.wait_after_ms), (
+        lambda text: text.replace(base, "{base}")
+    )
+
+
+def _response(r: RenderResult) -> dict[str, Any]:
+    """Give what the fetch reports about its response, as plain data."""
+    metadata = {k: v for k, v in asdict(r.metadata).items() if k not in UNSTORED}
+    headers = {k: v for k, v in sorted(r.headers.items()) if k.lower() != "date"}
+    # The test server names its own version unless the page sets the header.
+    for header, value in headers.items():
+        if header.lower() == "server" and value.startswith("Werkzeug/"):
+            headers[header] = "{werkzeug}"
+    return {
+        "metadata": metadata,
+        "headers": headers,
+        "set_cookie": r.headers.set_cookie,
+        "cookies": r.headers.cookies,
+        "text": r.text,
+    }
+
+
+def test_stored(request: pytest.FixtureRequest, fetched: Fetched) -> None:
+    """The response a fetch reports equals the stored one."""
+    r, named = fetched
+    shown = json.loads(named(json.dumps(_response(r))))
+    check_stored("c2", request.node.callspec.id, shown)
+
+
+def test_invariants(fetched: Fetched) -> None:
     """What holds for any response, served locally or not."""
+    r, _ = fetched
     m = r.metadata
     body = r.html.encode()
-    assert m.status_code == r.status_code
+    assert (m.status_code, m.final_url) == (r.status_code, r.final_url)
     assert m.content_length == len(body)
     assert (m.body_hashes.md5, m.body_hashes.sha256, m.body_hashes.mmh3) == (
         md5(body).hexdigest(),
         sha256(body).hexdigest(),
-        hash(body),  # signed 32-bit, as BBOT computes it
+        mmh3_hash(body),  # signed 32-bit, as BBOT computes it
     )
     raw = r.headers.raw
     assert not raw.lower().startswith("http/"), "no status line"
     assert not raw.endswith("\r\n"), "no trailing CRLF"
-    assert all(": " in line for line in (raw.split("\r\n") if raw else []))
-    raw_bytes = raw.encode()
+    lines = raw.lower().split("\r\n") if raw else []
+    assert all(": " in line for line in lines)
+    for header, value in r.headers.items():
+        assert r.headers[header.upper()] == value  # any case finds it
+        for each in value.split("\n"):  # several Set-Cookie headers are joined with "\n"
+            assert f"{header.lower()}: {each.lower()}" in lines
+    for cookie, value in r.headers.cookies.items():
+        assert any(f"{cookie}={value}" in line for line in r.headers.set_cookie)
     assert (r.headers.hashes.md5, r.headers.hashes.sha256, r.headers.hashes.mmh3) == (
-        md5(raw_bytes).hexdigest(),
-        sha256(raw_bytes).hexdigest(),
-        hash(raw_bytes),
+        md5(raw.encode()).hexdigest(),  # noqa: S324  # the product's own md5, recomputed
+        sha256(raw.encode()).hexdigest(),
+        mmh3_hash(raw.encode()),
     )
+    if r.final_url.startswith("http"):  # an origin answered
+        assert m.remote_ip in LOOPBACK
+        assert m.remote_port
+        assert m.elapsed_s > 0
+        assert all(hop.remote_ip in LOOPBACK for hop in m.redirect_chain)
     # A saved and loaded result reports the same response: redirects, cert, cookies too.
     again = reloaded(r)
     assert again.metadata == m
     assert (again.headers.raw, again.headers.hashes) == (r.headers.raw, r.headers.hashes)
     assert dict(again.headers) == dict(r.headers)
     assert again.headers.set_cookie == r.headers.set_cookie
-
-
-@pytest.mark.parametrize("name", list(ROWS))
-def test_response(client: Client, httpserver: HTTPServer, name: str) -> None:
-    """Each local site maps to the metadata the fetch reports."""
-    row = ROWS[name]
-    for path, page in row.site.items():
-        httpserver.expect_request(path).respond_with_response(
-            Response(
-                page.body,
-                status=page.status,
-                headers=list(page.headers),
-                content_type="text/html; charset=utf-8",  # else Chrome decodes as Windows-1252
-            )
-        )
-    start = next(iter(row.site))
-    r = client.fetch(httpserver.url_for(start), wait_after_ms=row.wait_after_ms)
-    m = r.metadata
-    assert (r.status_code, m.status_text) == (row.status, row.status_text)
-    assert m.request_url == httpserver.url_for(start)
-    assert m.final_url == r.final_url == httpserver.url_for(row.final or start)
-    assert [(urlparse(hop.url).path, hop.status) for hop in m.redirect_chain] == list(row.chain)
-    for header, value in row.present.items():
-        assert r.headers[header] == r.headers[header.lower()] == value
-        assert f"{header.lower()}: {value}" in r.headers.raw.lower()
-    for header in row.absent:
-        assert header not in r.headers
-        assert r.headers.get(header) is None
-        assert f"{header.lower()}: " not in r.headers.raw.lower()
-    assert r.headers.cookies == row.cookies
-    for cookie, value in row.cookies.items():
-        assert any(f"{cookie}={value}" in line for line in r.headers.set_cookie)
-    if row.shows is not None:
-        assert row.shows in r
-    # Facts every local HTTP/1.1 response shares.
-    assert r.headers["Content-Type"].startswith("text/html")
-    assert m.mime_type == "text/html"
-    assert m.protocol in ("http/1.1", "http/1.0")
-    assert m.remote_ip in LOOPBACK
-    assert m.remote_port is not None and m.remote_port > 0
-    assert all(hop.remote_ip in LOOPBACK for hop in m.redirect_chain)
-    assert m.cert_info is None
-    assert m.elapsed_s > 0
-    _check_invariants(r)
-
-
-def test_data_url_response(client: Client) -> None:
-    """A ``data:`` URL has no server: no certificate, but the invariants still hold."""
-    r = client.fetch("data:text/html,<html><body>x</body></html>")
-    assert r.metadata.cert_info is None
-    _check_invariants(r)
-
-
-def test_https_response_carries_its_certificate(client: Client) -> None:
-    """``cert_info`` comes from CDP ``securityDetails`` — real network, example.com."""
-    r = client.fetch("https://example.com/")
-    ci = r.metadata.cert_info
-    assert ci is not None
-    assert any("example" in san.lower() for san in ci.sans)
-    assert ci.common_name and ci.issuer
-    assert datetime.fromisoformat(ci.not_before) < datetime.fromisoformat(ci.not_after)
-    assert ci.emails == [san for san in ci.sans if "@" in san]
-    assert ci.fingerprint_sha256 is None  # securityDetails doesn't expose one
-    _check_invariants(r)

@@ -1,0 +1,30 @@
+[
+ {
+  "console": [
+   [
+    "error",
+    "m_error"
+   ],
+   [
+    "error",
+    "Error: m_uncaught\n    at {base}/:1:167"
+   ]
+  ],
+  "errors": [
+   "m_error",
+   "Error: m_uncaught\n    at {base}/:1:167"
+  ],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head><script>console.log('m_log'); console.info('m_info'); console.warn('m_warn');console.error('m_error'); console.debug('m_debug'); console.trace('m_trace');throw new Error('m_uncaught');</script></head><body></body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

@@ -1,0 +1,34 @@
+[
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body>SPA_MARKER<script>setInterval(function(){history.pushState({}, '', '#' + Date.now());}, 100);</script></body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ },
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/next",
+  "headers": {},
+  "html": "<html><head></head><body>NEXT_MARKER</body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

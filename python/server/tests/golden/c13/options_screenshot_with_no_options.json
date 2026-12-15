@@ -1,0 +1,15 @@
+{
+ "asked": [
+  [
+   "https://site0.test/",
+   {}
+  ]
+ ],
+ "blocks": [
+  "text",
+  "image"
+ ],
+ "built": [
+  "full"
+ ]
+}

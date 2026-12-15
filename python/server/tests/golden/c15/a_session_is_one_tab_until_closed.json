@@ -1,0 +1,85 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {},
+    {}
+   ],
+   "engine": "full",
+   "sessions": [
+    2
+   ]
+  }
+ ],
+ "responses": [
+  {
+   "body": {
+    "final_url": "http://93.184.216.34/ok",
+    "keys": [
+     "anti_bot",
+     "console_messages",
+     "elapsed_s",
+     "errors",
+     "final_url",
+     "headers",
+     "html",
+     "metadata",
+     "onyxweb_snapshot",
+     "post_load_results",
+     "status_code"
+    ],
+    "onyxweb_snapshot": 1,
+    "status_code": 0,
+    "url": null
+   },
+   "challenge": null,
+   "encoding": "zstd",
+   "status": 200,
+   "type": "application/json"
+  },
+  {
+   "body": {
+    "final_url": "http://93.184.216.34/ok",
+    "keys": [
+     "anti_bot",
+     "console_messages",
+     "elapsed_s",
+     "errors",
+     "final_url",
+     "headers",
+     "html",
+     "metadata",
+     "onyxweb_snapshot",
+     "post_load_results",
+     "status_code"
+    ],
+    "onyxweb_snapshot": 1,
+    "status_code": 0,
+    "url": null
+   },
+   "challenge": null,
+   "encoding": "zstd",
+   "status": 200,
+   "type": "application/json"
+  },
+  {
+   "body": {
+    "closed": true
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 200,
+   "type": "application/json"
+  },
+  {
+   "body": {
+    "closed": false
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 200,
+   "type": "application/json"
+  }
+ ],
+ "then": null
+}

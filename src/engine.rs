@@ -597,13 +597,18 @@ pub async fn capture_page(
                     "[{url}] post_load_script[{i}] ({} chars)",
                     src.len()
                 );
-                let eval_result =
-                    page.evaluate(src.as_str())
-                        .await
-                        .map_err(|e| OnyxError::PostLoadScript {
-                            index: i,
-                            source: Box::new(OnyxError::from(e)),
-                        })?;
+                let eval_result = page.evaluate(src.as_str()).await.map_err(|e| {
+                    let detail = match e {
+                        // Chrome's record of a throw holds an object id that differs each run.
+                        // The message carries what the page threw, as its console does.
+                        CdpError::JavascriptException(det) => {
+                            let thrown = det.exception.as_ref().and_then(|o| o.description.clone());
+                            format!("the script threw {}", thrown.unwrap_or(det.text))
+                        }
+                        other => OnyxError::from(other).to_string(),
+                    };
+                    OnyxError::PostLoadScript { index: i, detail }
+                })?;
                 let is_function = matches!(
                     eval_result.object().r#type,
                     chromiumoxide::cdp::js_protocol::runtime::RemoteObjectType::Function

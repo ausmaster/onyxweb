@@ -1,0 +1,42 @@
+{
+ "built": [
+  "full"
+ ],
+ "client_kwargs": null,
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {},
+  "retries": 0
+ },
+ "log": [
+  "batch 3 urls engine=full ok in {ms} 3/3 ok"
+ ],
+ "outcome": [
+  {
+   "final_url": "http://93.184.216.34/a",
+   "is": "page"
+  },
+  {
+   "final_url": "http://93.184.216.34/",
+   "is": "page"
+  },
+  {
+   "final_url": "http://93.184.216.34/b",
+   "is": "page"
+  }
+ ],
+ "reached": [
+  [
+   "http://93.184.216.34/a",
+   {}
+  ],
+  [
+   "http://93.184.216.34/",
+   {}
+  ],
+  [
+   "http://93.184.216.34/b",
+   {}
+  ]
+ ]
+}

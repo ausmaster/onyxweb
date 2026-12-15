@@ -12,18 +12,102 @@ error — intended. Install chromium to run the suite.
 
 from __future__ import annotations
 
+import json
 from base64 import b64encode
 from collections.abc import Callable, Iterator
+from hashlib import sha256
+from os import environ
 from pathlib import Path
+from re import compile as re_compile
 from socket import socket
-from ssl import SSLContext
+from ssl import PROTOCOL_TLS_SERVER, SSLContext
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import pytest
-from onyxweb import RenderResult
+from onyxweb import Client, RenderResult
 from pytest_httpserver import HTTPServer
 
+if TYPE_CHECKING:
+    from re import Match
+
 DataUrl = Callable[[bytes], str]
+Engine = Literal["shell", "full"]
+Knobs = dict[str, Any]
+ClientFor = Callable[[Engine, Knobs], Client]
+
+
+@pytest.fixture(scope="module")
+def client_for() -> Iterator[ClientFor]:
+    """Give the 1-tab client for an engine and launch knobs, launched once a module."""
+    made: dict[str, Client] = {}
+
+    def _client(engine: Engine, knobs: Knobs) -> Client:
+        key = json.dumps([engine, knobs], sort_keys=True)
+        if key not in made:
+            made[key] = Client(engine=engine, concurrency=1, **knobs)
+        return made[key]
+
+    yield _client
+    for client in made.values():
+        client.close()
+
+
+GOLDEN: Final[Path] = Path(__file__).parent / "golden"  # stored outputs, 1 directory a contract
+CLIP: Final[int] = 2000  # a longer string is stored as its head, its length and its hash
+
+
+def clip(value: object) -> object:
+    """Give a value with each long string cut to its head, its length and its hash."""
+    if isinstance(value, str) and len(value) > CLIP:
+        digest = sha256(value.encode()).hexdigest()[:16]
+        return f"{value[:40]}… [{len(value)} characters, sha256 {digest}]"
+    if isinstance(value, dict):
+        return {key: clip(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [clip(item) for item in value]
+    return value
+
+
+# pydantic's own wording differs between its versions: its documentation link names the
+# version, and an allowed-values list changes order. A stored output keeps neither.
+_PYDANTIC_LINK: Final = re_compile(
+    r"\n? *For further information visit https://errors\.pydantic\.dev/\S+"
+)
+_ALTERNATIVES: Final = re_compile(r"should be ((?:'[^']*', )*'[^']*' or '[^']*')")
+_QUOTED: Final = re_compile(r"'([^']*)'")
+
+
+def _sorted_alternatives(found: Match[str]) -> str:
+    items = sorted(_QUOTED.findall(found[1]))
+    return "should be " + ", ".join(f"'{i}'" for i in items[:-1]) + f" or '{items[-1]}'"
+
+
+def stable(value: object) -> object:
+    """Give a value with pydantic's version-dependent wording taken out of every string."""
+    if isinstance(value, str):
+        return _ALTERNATIVES.sub(_sorted_alternatives, _PYDANTIC_LINK.sub("", value))
+    if isinstance(value, dict):
+        return {key: stable(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [stable(item) for item in value]
+    return value
+
+
+def check_stored(contract: str, name: str, shown: object) -> None:
+    """Compare an output with its stored file.
+
+    With ``UPDATE_GOLDEN`` set, the file is rewritten and the test skips, so a rewrite never
+    shows as a pass.
+    """
+    shown = stable(shown)
+    stored = GOLDEN / contract / f"{name}.json"
+    if environ.get("UPDATE_GOLDEN"):
+        stored.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(shown, ensure_ascii=False, indent=1, sort_keys=True)
+        stored.write_text(text + "\n", encoding="utf-8")
+        pytest.skip("the stored output was rewritten; review its diff")
+    assert shown == json.loads(stored.read_text(encoding="utf-8"))
 
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -155,6 +239,20 @@ def make_httpserver(
     server.clear()
     if server.is_running():
         server.stop()
+
+
+@pytest.fixture(scope="session")
+def secure_server() -> Iterator[HTTPServer]:
+    """Give a threaded server over TLS, with a certificate no authority signed.
+
+    The certificate names ``localhost`` and ``127.0.0.1``, and its dates are fixed. A test
+    clears the server and registers its pages right before it fetches them.
+    """
+    certs = Path(__file__).parent / "fixtures"
+    context = SSLContext(PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certs / "self_signed_cert.pem", certs / "self_signed_key.pem")
+    with HTTPServer(ssl_context=context, threaded=True) as server:
+        yield server
 
 
 @pytest.fixture

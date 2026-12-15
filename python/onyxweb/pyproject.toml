@@ -117,12 +117,6 @@ convention = "google"
 "src/onyxweb/_logging.py" = ["D102", "D103", "D107"]
 "src/onyxweb/download.py" = ["D103"]
 
-[tool.ruff.lint.isort]
-# Coalesce `from X import a as b, c as d` onto one block — keeps PEP 484
-# explicit re-exports (`Dom as Dom`) compact and matches our import style:
-# single block per module, multi-line when ≥5 symbols.
-combine-as-imports = true
-
 [tool.mypy]
 python_version = "3.11"
 strict = true
@@ -138,8 +132,9 @@ warn_required_dynamic_aliases = true
 testpaths = ["tests"]
 # Each worker is its own process with its own Chrome and profile, so tests cannot share a
 # browser. 8 workers at most: each runs up to 8 tabs, and more would crowd a desktop. `-rs`
-# names each skipped test and its reason.
-addopts = "-m 'not benchmark' -n auto --maxprocesses 8 -rs"
+# names each skipped test and its reason. `loadgroup` keeps the tests of 1 `xdist_group` on 1
+# worker, so a browser they share is launched once.
+addopts = "-m 'not benchmark' -n auto --maxprocesses 8 --dist loadgroup -rs"
 asyncio_mode = "auto"
 markers = [
     "benchmark: performance regression tests",

@@ -1,0 +1,13 @@
+{
+ "value": {
+  "extra_headers": {},
+  "format": "png",
+  "full_page": false,
+  "quality": null,
+  "timeout_ms": null,
+  "viewport": null,
+  "wait_after_ms": null,
+  "wait_after_post_load_ms": null,
+  "wait_until": null
+ }
+}

@@ -1,0 +1,18 @@
+{
+ "value": {
+  "actions": [],
+  "block_navigation": false,
+  "block_urls": [],
+  "bypass_anti_bot": null,
+  "extra_headers": {
+   "Referer": "http://foo.bar/"
+  },
+  "hash_navigation": null,
+  "post_load_scripts": [],
+  "scripts": [],
+  "timeout_ms": null,
+  "wait_after_ms": null,
+  "wait_after_post_load_ms": null,
+  "wait_until": null
+ }
+}

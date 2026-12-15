@@ -1,0 +1,35 @@
+{
+ "built": [
+  "full",
+  "full"
+ ],
+ "client_kwargs": null,
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {
+   "chrome_exited": 1
+  },
+  "retries": 1
+ },
+ "log": [
+  "chrome for engine=full died; starting a new one",
+  "screenshot 93.184.216.34/ engine=full failed chrome_exited in {ms}"
+ ],
+ "outcome": {
+  "code": null,
+  "kind": "chrome_exited",
+  "message": "Chrome exited (fake); every later call on this client fails, create a new Client (or AsyncClient) to continue",
+  "raised": "ChromeExitedError",
+  "url": "http://93.184.216.34/"
+ },
+ "reached": [
+  [
+   "http://93.184.216.34/",
+   {}
+  ],
+  [
+   "http://93.184.216.34/",
+   {}
+  ]
+ ]
+}

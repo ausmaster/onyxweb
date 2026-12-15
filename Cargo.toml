@@ -20,6 +20,7 @@ extension = [
     "dep:tokio",
     "dep:futures",
     "dep:scraper",
+    "dep:ego-tree",
     "dep:md-5",
     "dep:sha2",
     "dep:murmur3",
@@ -51,6 +52,8 @@ futures = { version = "0.3", optional = true }
 # Rust-side HTML query — backs RenderResult.dom. `atomic` makes `Html` Send so a
 # parsed page can cross Python threads.
 scraper = { version = "0.22", features = ["atomic"], optional = true }
+# The tree `scraper` parses into. Named here for `NodeId`: an element's place in that tree.
+ego-tree = { version = "0.10", optional = true }
 
 # Response hashing (BBOT HTTP_RESPONSE parity). murmur3::murmur3_32(_, 0) as
 # i32 reproduces Python mmh3.hash() byte-for-byte (verified in tests).

@@ -1,34 +1,46 @@
-"""C14 server core — a core call, on any input and any limits, gives one outcome and every effect
-of it on any front-end.
+"""C14 server core — a core call, on any input and any limits, gives 1 outcome and its effects.
 
-``CALLS`` is the contract: a row is one call (``fetch``, ``screenshot``, ``fetch_all`` or
-``batch``, the first and last optionally selecting views) with its options, the limits in force
-and how the browser behaves, and it says what comes back (a result, or a ``Refused`` with a stable
-code, or the browser's own failure). Every
-row is also held to the effects any call has: which clients were built and which URLs reached them
-with which overrides, that each call is counted once and each failure by its kind, that one line
-is logged without a query string, and that nothing is held. ``SEQUENCES`` pin how clients are built
-per engine and replaced when dead, ``EVICTIONS`` how held pages leave the store (by count and by
-bytes), and ``ENV`` how ``ONYXWEB_SERVER_*`` sets the limits. Each name in ``VIEWS`` is held
-to the page's own view, and ``NOT_SELECTABLE`` to the library's list of views, so neither drifts.
 A fake client stands in for the browser, so nothing here launches Chrome.
+
+General checks, each over a corpus:
+
+- ``CALLS``: a call with its options, the limits in force and how the browser behaves gives
+  its stored outcome. The call is ``fetch``, ``screenshot``, ``fetch_all`` or ``batch``; the
+  first and last may select views. The outcome is what came back, the clients built, the URLs
+  that reached them and the overrides each carried, the counters, and the log. Whatever the
+  input, each call is counted once and each failure once. A batch's result lands in its own
+  URL's place, and nothing is held. The log names no query string, credential or failure
+  message.
+
+- ``STORES``: pages held and used on a store with caps leave the stored pages held, ids and
+  refusals.
+
+- ``LIMITS``: ``ONYXWEB_SERVER_*``, or keyword arguments, give the stored limits or refusal.
+
+- ``SCENARIOS``: clients and sessions over a run of calls give their stored readings. Clients
+  are built per engine and replaced when dead; a session's tab is held, closed, expired, capped
+  and ended.
+
+- ``VIEWS``: each name a caller may select is the page's own view, encoded as its snapshot is.
 """
 
 from __future__ import annotations
 
 from asyncio import gather, sleep
-from collections import Counter
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass, field
 from functools import cached_property, partial
 from inspect import get_annotations
 from json import dumps, loads
 from logging import INFO
 from os import environ
-from typing import Any
+from re import sub
+from typing import Any, Final
+from urllib.parse import urlsplit
 
 import onyxweb
 import pytest
-from conftest import PUBLIC
+from conftest import PUBLIC, check_stored
 from onyxweb import (
     AntiBot,
     ConsoleMessage,
@@ -42,28 +54,21 @@ from onyxweb.records import PAGE_BUCKETS
 from onyxweb.testing import FakeClient, FakeClientFactory
 from onyxweb_server.core import (
     ALWAYS,
-    MAX_WAIT_MS,
     PAGE_KEY,
     PAGE_VERSION,
     VIEWS,
     CoreConfig,
     FetchOptions,
     Refused,
-    RefusedOption,
-    RefusedSession,
     Selected,
     ServerCore,
     ShotOptions,
 )
 
-_SCHEME = "only http and https"
-_ELSEWHERE = "http://93.184.216.35/"
-_PRIVATE = "http://127.0.0.1/"
-_ABSENT = object()  # a kwarg the client must not receive
-_IMAGE_OF = {"fetch": "page", "screenshot": "image", "fetch_all": "both"}
-# What a failure is counted under: a `Refused` by its code, a browser error by its kind.
-_KEYS = {"ChromeExitedError": "chrome_exited", "OnyxwebError": "cdp"}
-_OK = ("ok", "page", "image", "both", "selected")
+_ELSEWHERE: Final[str] = "http://93.184.216.35/"
+_PRIVATE: Final[str] = "http://127.0.0.1/"
+_PASSWORD: Final[str] = "hunter2"  # noqa: S105  # test URL credential the log must never name
+_OK: Final[tuple[type, ...]] = (RenderResult, bytes, FetchResult, Selected)
 
 
 def _body(size: int, char: str = "x") -> str:
@@ -71,11 +76,13 @@ def _body(size: int, char: str = "x") -> str:
     return f"<html><body>{char * size}</body></html>"
 
 
-CDP_FAILED = OnyxwebError("CDP: boom")
-CDP_FAILED.kind = "cdp"  # the browser tags its errors; the core counts failures by this
-REFUSED_BY_ORIGIN = OnyxwebError("boom")
-REFUSED_BY_ORIGIN.kind = "http_status"  # the origin answered; the browser did not fail
-REFUSED_BY_ORIGIN.status_code = 429
+def _failure(message: str, kind: str, status: int | None = None) -> OnyxwebError:
+    """Make a browser failure tagged as the extension tags it."""
+    error = OnyxwebError(message)
+    error.kind = kind
+    if status is not None:
+        error.status_code = status
+    return error
 
 
 def _marked(verdict: str, status: int, url: str = PUBLIC) -> RenderResult:
@@ -94,10 +101,10 @@ def _marked(verdict: str, status: int, url: str = PUBLIC) -> RenderResult:
 
 @dataclass(frozen=True)
 class Call:
-    """One core call, the world it runs in, and what must come of it."""
+    """1 core call and the world it runs in."""
 
     op: str = "fetch"  # fetch | screenshot | fetch_all | batch
-    urls: tuple[str, ...] = (PUBLIC,)  # one URL, or a batch's
+    urls: tuple[str, ...] = (PUBLIC,)  # 1 URL, or a batch's
     options: dict[str, Any] = field(default_factory=dict)  # FetchOptions
     shot: dict[str, Any] = field(default_factory=dict)  # ShotOptions
     config: dict[str, Any] = field(default_factory=dict)  # CoreConfig overrides
@@ -106,398 +113,166 @@ class Call:
     select: tuple[str, ...] | None = None  # views to answer with, for fetch and batch
     dies: int = 0  # Chrome deaths as clients start serving, across the whole call
     error: BaseException | None = None  # every browser call fails with this
-    client_kwargs: dict[str, Any] | None = None  # build the real way; what the client is built with
-    # What must come back: "ok", or a `Refused` code, or the class name of the browser's failure.
-    expect: str = "ok"
-    items: tuple[str, ...] = ()  # a batch's items in order: "page", a code or a class name
-    says: tuple[str, ...] = ()  # fragments of a failure's message
-    counted: tuple[str, ...] | None = None  # what it counts as, when not its class name
-    # Effects. `None` means the value follows from the outcome.
-    builds: tuple[str, ...] | None = None  # engines built, in order
-    fetched: tuple[str, ...] | None = None  # URLs that reached a browser
-    overrides: dict[str, Any] | None = None  # what each of those calls carried; None: unchecked
-    retries: int = 0
-    log: tuple[str, ...] = ()  # fragments the log must carry
-    silent: tuple[str, ...] = ()  # fragments it must never carry
+    real: bool = False  # build the client the real way, and record what it is built with
 
 
-def _refused(code: str, url: str = PUBLIC, **kw: Any) -> Call:
-    return Call(urls=(url,), expect=code, **kw)
+def _batch(urls: tuple[str, ...], **kw: Any) -> Call:
+    return Call("batch", urls, **kw)
 
 
-CALLS: dict[str, Call] = {
-    # --- the guard, applied by the core before any browser work --------------------------------
-    "a_local_server": _refused("refused_url", "http://127.0.0.1:8000/", says=("private",)),
-    "a_file": _refused("refused_url", "file:///etc/passwd", says=(_SCHEME,)),
-    "credentials_in_the_url": _refused(
-        "refused_url", "http://user:pw@93.184.216.34/", says=("credentials",)
-    ),
-    # --- options outside their ceilings ---------------------------------------------------------
-    "wait_over_the_ceiling": _refused(
-        "refused_option", options={"wait_ms": 999_999}, says=("wait_ms", str(MAX_WAIT_MS))
-    ),
-    "wait_below_zero": _refused("refused_option", options={"wait_ms": -1}, says=("wait_ms", "0")),
-    "unknown_engine": _refused(
-        "refused_option", options={"engine": "turbo"}, says=("'shell'", "'full'")
-    ),
-    "timeout_over_the_ceiling": _refused(
-        "refused_option", options={"timeout_ms": 999_999}, says=("timeout_ms", "60000")
-    ),
-    "timeout_too_short": _refused(
-        "refused_option", options={"timeout_ms": 10}, says=("timeout_ms", "100")
-    ),
-    "unknown_wait_until": _refused(
-        "refused_option",
-        options={"wait_until": "idle"},
-        says=("wait_until", "'load'", "'domcontentloaded'"),
-    ),
-    "too_many_headers": _refused(
-        "refused_option",
-        options={"headers": {f"X-{n}": "v" for n in range(21)}},
-        says=("headers", "20"),
-    ),
-    "headers_too_long": _refused(
-        "refused_option", options={"headers": {"X-Big": "v" * 9000}}, says=("headers", "8192")
-    ),
-    "a_forbidden_header": _refused(
-        "refused_option", options={"headers": {"Cookie": "a=b"}}, says=("Cookie",)
-    ),
-    "too_many_blocks": _refused(
-        "refused_option",
-        options={"block_urls": [f"*://h{n}/*" for n in range(51)]},
-        says=("block_urls", "50"),
-    ),
-    "a_block_without_a_scheme": _refused(
-        "refused_option", options={"block_urls": ["*doubleclick*"]}, says=("block_urls", "scheme")
-    ),
-    # --- image options outside theirs -----------------------------------------------------------
-    "screenshot_takes_no_blocks": Call(
-        "screenshot",
-        expect="refused_option",
-        options={"block_urls": ["*://*.ads.test/*"]},
-        says=("block_urls", "screenshot"),
-    ),
-    "screenshot_takes_no_anti_bot_switch": Call(
-        "screenshot",
-        expect="refused_option",
-        options={"bypass_anti_bot": True},
-        says=("bypass_anti_bot", "screenshot"),
-    ),
-    "an_unknown_format": Call(
-        "screenshot",
-        expect="refused_option",
-        shot={"format": "tiff"},
-        says=("'png', 'jpeg' or 'webp'",),
-    ),
-    "the_same_for_fetch_all": Call(
-        "fetch_all",
-        expect="refused_option",
-        shot={"format": "tiff"},
-        says=("'png', 'jpeg' or 'webp'",),
-    ),
-    "quality_over_100": Call(
-        "screenshot",
-        expect="refused_option",
-        shot={"format": "jpeg", "quality": 101},
-        says=("quality", "100"),
-    ),
-    "a_viewport_over_the_ceiling": Call(
-        "screenshot",
-        expect="refused_option",
-        shot={"viewport": (5000, 100)},
-        says=("viewport", "4096"),
-    ),
-    "a_viewport_of_zero": Call(
-        "screenshot", expect="refused_option", shot={"viewport": (0, 100)}, says=("viewport", "1")
-    ),
-    "fetch_all_takes_no_viewport": Call(
-        "fetch_all",
-        expect="refused_option",
-        shot={"viewport": (800, 600)},
-        says=("fetch_all", "viewport"),
-    ),
-    "options_are_checked_for_an_image_too": Call(
-        "screenshot", expect="refused_option", options={"wait_ms": -1}, says=("wait_ms",)
-    ),
-    # --- exactly the options a caller set reach the browser ------------------------------------
-    "nothing_set_passes_nothing": Call(overrides={}),
-    "the_settle": Call(options={"wait_ms": 700}, overrides={"wait_after_ms": 700}),
-    "the_timeout": Call(options={"timeout_ms": 5000}, overrides={"timeout_ms": 5000}),
-    "the_wait_mode": Call(
-        options={"wait_until": "domcontentloaded"}, overrides={"wait_until": "domcontentloaded"}
-    ),
-    "headers_as_extra_headers": Call(
-        options={"headers": {"X-A": "1"}}, overrides={"extra_headers": {"X-A": "1"}}
-    ),
-    "blocks": Call(
-        options={"block_urls": ["*://*.ads.test/*"]}, overrides={"block_urls": ["*://*.ads.test/*"]}
-    ),
-    "anti_bot_off_is_still_a_choice": Call(
-        options={"bypass_anti_bot": False}, overrides={"bypass_anti_bot": False}
-    ),
-    "everything_at_once": Call(
-        options={
-            "wait_ms": 1,
-            "timeout_ms": 2000,
-            "bypass_anti_bot": True,
-            "headers": {"X-B": "2"},
-        },
-        overrides={
-            "wait_after_ms": 1,
-            "timeout_ms": 2000,
-            "bypass_anti_bot": True,
-            "extra_headers": {"X-B": "2"},
-        },
-    ),
-    "a_screenshot_with_defaults": Call("screenshot", overrides={}),
+_ADS: Final[list[str]] = ["*://*.ads.test/*"]
+_EVERYTHING: Final[dict[str, Any]] = {
+    "wait_ms": 1,
+    "timeout_ms": 2000,
+    "bypass_anti_bot": True,
+    "headers": {"X-B": "2"},
+}
+_TWO: Final[tuple[str, ...]] = (PUBLIC + "a", PUBLIC + "b")
+_THREE: Final[tuple[str, ...]] = (PUBLIC + "a", _ELSEWHERE, PUBLIC + "c")
+CALLS: Final[dict[str, Call]] = {
+    # The guard, applied before any browser work.
+    "a_local_server": Call(urls=("http://127.0.0.1:8000/",)),
+    "a_file": Call(urls=("file:///etc/passwd",)),
+    "credentials_in_the_url": Call(urls=(f"http://user:{_PASSWORD}@93.184.216.34/",)),
+    # Options outside their ceilings.
+    "wait_over_the_ceiling": Call(options={"wait_ms": 999_999}),
+    "wait_below_zero": Call(options={"wait_ms": -1}),
+    "unknown_engine": Call(options={"engine": "turbo"}),
+    "timeout_over_the_ceiling": Call(options={"timeout_ms": 999_999}),
+    "timeout_too_short": Call(options={"timeout_ms": 10}),
+    "unknown_wait_until": Call(options={"wait_until": "idle"}),
+    "too_many_headers": Call(options={"headers": {f"X-{n}": "v" for n in range(21)}}),
+    "headers_too_long": Call(options={"headers": {"X-Big": "v" * 9000}}),
+    "a_forbidden_header": Call(options={"headers": {"Cookie": "a=b"}}),
+    "too_many_blocks": Call(options={"block_urls": [f"*://h{n}/*" for n in range(51)]}),
+    "a_block_without_a_scheme": Call(options={"block_urls": ["*doubleclick*"]}),
+    # Image options outside theirs.
+    "screenshot_takes_no_blocks": Call("screenshot", options={"block_urls": _ADS}),
+    "screenshot_takes_no_anti_bot_switch": Call("screenshot", options={"bypass_anti_bot": True}),
+    "an_unknown_format": Call("screenshot", shot={"format": "tiff"}),
+    "the_same_for_fetch_all": Call("fetch_all", shot={"format": "tiff"}),
+    "quality_over_100": Call("screenshot", shot={"format": "jpeg", "quality": 101}),
+    "a_viewport_over_the_ceiling": Call("screenshot", shot={"viewport": (5000, 100)}),
+    "a_viewport_of_zero": Call("screenshot", shot={"viewport": (0, 100)}),
+    "fetch_all_takes_no_viewport": Call("fetch_all", shot={"viewport": (800, 600)}),
+    "options_are_checked_for_an_image_too": Call("screenshot", options={"wait_ms": -1}),
+    # Exactly the options a caller set reach the browser.
+    "nothing_set_passes_nothing": Call(),
+    "the_settle": Call(options={"wait_ms": 700}),
+    "the_timeout": Call(options={"timeout_ms": 5000}),
+    "the_wait_mode": Call(options={"wait_until": "domcontentloaded"}),
+    "headers_as_extra_headers": Call(options={"headers": {"X-A": "1"}}),
+    "blocks": Call(options={"block_urls": _ADS}),
+    "anti_bot_off_is_still_a_choice": Call(options={"bypass_anti_bot": False}),
+    "everything_at_once": Call(options=_EVERYTHING),
+    "a_screenshot_with_defaults": Call("screenshot"),
     "a_screenshot_with_everything": Call(
         "screenshot",
         options={"wait_ms": 5, "timeout_ms": 900, "wait_until": "load", "headers": {"X-A": "1"}},
         shot={"full_page": True, "format": "jpeg", "quality": 40, "viewport": (800, 600)},
-        overrides={
-            "wait_after_ms": 5,
-            "timeout_ms": 900,
-            "wait_until": "load",
-            "extra_headers": {"X-A": "1"},
-            "full_page": True,
-            "format": "jpeg",
-            "quality": 40,
-            "viewport": (800, 600),
-        },
     ),
-    "fetch_all_with_defaults": Call("fetch_all", overrides={}),
+    "fetch_all_with_defaults": Call("fetch_all"),
     "fetch_all_with_everything": Call(
         "fetch_all",
-        options={"block_urls": ["*://*.ads.test/*"], "bypass_anti_bot": True, "wait_ms": 5},
+        options={"block_urls": _ADS, "bypass_anti_bot": True, "wait_ms": 5},
         shot={"full_page": True, "format": "webp", "quality": 30},
-        overrides={
-            "block_urls": ["*://*.ads.test/*"],
-            "bypass_anti_bot": True,
-            "wait_after_ms": 5,
-            "full_page": True,
-            "format": "webp",
-            "quality": 30,
-        },
     ),
-    # --- select: the views a caller names, on the same terms as a fetch ------------------------
+    "the_shell_engine": Call("screenshot", options={"engine": "shell"}),
+    # Select: the views a caller names, on the same terms as a fetch.
     "select_answers_with_the_views_named": Call(select=("title", "main_text")),
-    "select_honours_the_guard": _refused(
-        "refused_url", "http://127.0.0.1:8000/", select=("title",), says=("private",)
-    ),
-    "select_names_only_views": _refused(
-        "refused_option", select=("title", "dom", "bogus"), says=("'dom'", "'bogus'", "main_text")
-    ),
+    "select_honours_the_guard": Call(urls=("http://127.0.0.1:8000/",), select=("title",)),
+    "select_names_only_views": Call(select=("title", "dom", "bogus")),
     # The limit measures what is sent, so a page over it can still answer with a few views.
     "a_selection_from_a_page_over_the_cap": Call(
         config={"max_page_bytes": 1000}, pages={PUBLIC: _body(1500)}, select=("title",)
     ),
     "a_selection_over_the_cap": Call(
-        config={"max_page_bytes": 1000},
-        pages={PUBLIC: _body(1500)},
-        select=("text",),
-        expect="too_large",
-        says=("answer", "select fewer views", "ONYXWEB_SERVER_MAX_PAGE_BYTES"),
+        config={"max_page_bytes": 1000}, pages={PUBLIC: _body(1500)}, select=("text",)
     ),
-    # --- the size limit: a page or an image over it is refused ---------------------------------
+    # The size limit: a page or an image over it is refused. The fake's image is 18 bytes.
     "a_page_under_the_cap": Call(config={"max_page_bytes": 1000}, pages={PUBLIC: _body(900)}),
-    "a_page_over_the_cap": Call(
-        config={"max_page_bytes": 1000},
-        pages={PUBLIC: _body(1500)},
-        expect="too_large",
-        says=("ONYXWEB_SERVER_MAX_PAGE_BYTES", "page"),
-    ),
+    "a_page_over_the_cap": Call(config={"max_page_bytes": 1000}, pages={PUBLIC: _body(1500)}),
     # Characters are not bytes: 400 of these are 1200 bytes.
     "the_cap_counts_bytes_not_characters": Call(
-        config={"max_page_bytes": 1000},
-        pages={PUBLIC: _body(400, "€")},
-        expect="too_large",
-        says=("ONYXWEB_SERVER_MAX_PAGE_BYTES",),
+        config={"max_page_bytes": 1000}, pages={PUBLIC: _body(400, "€")}
     ),
-    # The fake's image is 18 bytes.
     "a_screenshot_under_the_cap": Call("screenshot", config={"max_page_bytes": 100}),
-    "a_screenshot_over_the_cap": Call(
-        "screenshot",
-        config={"max_page_bytes": 10},
-        expect="too_large",
-        says=("ONYXWEB_SERVER_MAX_PAGE_BYTES", "image"),
-    ),
+    "a_screenshot_over_the_cap": Call("screenshot", config={"max_page_bytes": 10}),
     "fetch_all_under_the_cap": Call("fetch_all", config={"max_page_bytes": 100_000}),
     "fetch_alls_image_over_the_cap": Call(
-        "fetch_all",
-        config={"max_page_bytes": 10},
-        pages={PUBLIC: "x"},
-        expect="too_large",
-        says=("image",),
+        "fetch_all", config={"max_page_bytes": 10}, pages={PUBLIC: "x"}
     ),
     "fetch_alls_page_over_the_cap": Call(
-        "fetch_all",
-        config={"max_page_bytes": 30},
-        pages={PUBLIC: "x" * 100},
-        expect="too_large",
-        says=("page",),
+        "fetch_all", config={"max_page_bytes": 30}, pages={PUBLIC: "x" * 100}
     ),
-    # --- a batch: each URL in its place, the rest unaffected ------------------------------------
-    "batch_results_come_back_in_order": Call(
-        "batch", urls=(PUBLIC + "a", _ELSEWHERE, PUBLIC + "c"), items=("page",) * 3
+    # A batch: each URL in its place, the rest unaffected. Not symmetric, so a result placed
+    # from the wrong end shows.
+    "batch_results_come_back_in_order": _batch(_THREE),
+    "a_refused_url_is_returned_in_place_and_never_fetched": _batch(
+        (PUBLIC + "a", _PRIVATE + "x", PUBLIC + "c")
     ),
-    "a_refused_url_is_returned_in_place_and_never_fetched": Call(
-        "batch",
-        urls=(PUBLIC + "a", _PRIVATE + "x", PUBLIC + "c"),
-        items=("page", "refused_url", "page"),
+    "a_refusal_up_front_does_not_shift_the_rest": _batch(
+        (_PRIVATE + "x", PUBLIC + "a", PUBLIC + "b")
     ),
-    # Not symmetric, so a result placed from the wrong end shows.
-    "a_refusal_up_front_does_not_shift_the_rest": Call(
-        "batch",
-        urls=(_PRIVATE + "x", PUBLIC + "a", PUBLIC + "b"),
-        items=("refused_url", "page", "page"),
-    ),
-    "a_page_over_the_cap_is_refused_in_place": Call(
-        "batch",
-        urls=(PUBLIC + "a", PUBLIC + "big"),
-        items=("page", "too_large"),
+    "a_page_over_the_cap_is_refused_in_place": _batch(
+        (PUBLIC + "a", PUBLIC + "big"),
         config={"max_page_bytes": 500},
         pages={PUBLIC + "big": _body(1000)},
     ),
-    "the_options_reach_every_url": Call(
-        "batch",
-        urls=(PUBLIC + "a", PUBLIC + "b"),
-        items=("page", "page"),
-        options={"timeout_ms": 900, "headers": {"X-A": "1"}, "bypass_anti_bot": True},
-        overrides={"timeout_ms": 900, "extra_headers": {"X-A": "1"}, "bypass_anti_bot": True},
+    "the_options_reach_every_url": _batch(
+        _TWO, options={"timeout_ms": 900, "headers": {"X-A": "1"}, "bypass_anti_bot": True}
     ),
-    "every_url_refused_builds_no_client": Call(
-        "batch", urls=(_PRIVATE + "a", "file:///etc/passwd"), items=("refused_url",) * 2
+    "every_url_refused_builds_no_client": _batch((_PRIVATE + "a", "file:///etc/passwd")),
+    "no_urls": _batch(()),
+    "more_urls_than_allowed": _batch(
+        tuple(PUBLIC + str(n) for n in range(4)), config={"max_batch": 3}
     ),
-    "no_urls": Call("batch", urls=(), expect="refused_option", says=("urls", "at least 1")),
-    "more_urls_than_allowed": Call(
-        "batch",
-        urls=tuple(PUBLIC + str(n) for n in range(4)),
-        config={"max_batch": 3},
-        expect="refused_option",
-        says=("urls", "at most 3", "ONYXWEB_SERVER_MAX_BATCH"),
-    ),
-    "a_batch_option_outside_its_ceiling": Call(
-        "batch", options={"timeout_ms": 999_999}, expect="refused_option", says=("timeout_ms",)
-    ),
-    "a_batch_selects_for_every_url": Call(
-        "batch",
-        urls=(PUBLIC + "a", _ELSEWHERE, PUBLIC + "c"),
-        items=("selected",) * 3,
-        select=("main_text",),
-    ),
-    "a_selection_over_the_cap_is_refused_in_place": Call(
-        "batch",
-        urls=(PUBLIC + "a", PUBLIC + "big"),
-        items=("selected", "too_large"),
+    "a_batch_option_outside_its_ceiling": _batch((PUBLIC,), options={"timeout_ms": 999_999}),
+    "a_batch_selects_for_every_url": _batch(_THREE, select=("main_text",)),
+    "a_selection_over_the_cap_is_refused_in_place": _batch(
+        (PUBLIC + "a", PUBLIC + "big"),
         config={"max_page_bytes": 500},
         pages={PUBLIC + "big": _body(1000)},
         select=("text",),
     ),
-    "a_batch_selects_only_views": Call(
-        "batch", select=("bogus",), expect="refused_option", says=("'bogus'",)
-    ),
-    # --- a Chrome that dies mid-call is replaced and the call retried once ----------------------
+    "a_batch_selects_only_views": _batch((PUBLIC,), select=("bogus",)),
+    # A Chrome that dies mid-call is replaced and the call retried once; a second death fails
+    # the call as `ChromeExitedError`.
     **{
-        f"a_chrome_that_dies_mid_{op}_is_retried_once": Call(
-            op,
-            urls=(PUBLIC + "a", PUBLIC + "b") if op == "batch" else (PUBLIC,),
-            items=("page", "page") if op == "batch" else (),
-            dies=1,
-            builds=("full", "full"),
-            retries=1,
+        f"a_chrome_that_dies_{times}_in_{op}": Call(
+            op, _TWO if op == "batch" else (PUBLIC,), dies=deaths
         )
         for op in ("fetch", "screenshot", "fetch_all", "batch")
-    },
-    # One retry: a Chrome that keeps dying fails the call as `ChromeExitedError`.
-    **{
-        f"a_second_death_in_{op}_is_reported_not_retried_again": Call(
-            op,
-            urls=(PUBLIC + "a", PUBLIC + "b") if op == "batch" else (PUBLIC,),
-            items=("ChromeExitedError",) * 2 if op == "batch" else (),
-            expect="ok" if op == "batch" else "ChromeExitedError",
-            dies=2,
-            builds=("full", "full"),
-            retries=1,
-        )
-        for op in ("fetch", "screenshot", "fetch_all", "batch")
+        for times, deaths in (("once", 1), ("twice", 2))
     },
     # Only a dead Chrome is retried: a page that timed out would only time out again.
-    "a_timeout_is_not_retried": Call(error=TimeoutError("slow"), expect="TimeoutError"),
-    "a_browser_failure_is_counted_by_its_kind": Call(error=CDP_FAILED, expect="OnyxwebError"),
+    "a_timeout_is_not_retried": Call(error=TimeoutError("slow")),
+    "a_browser_failure_is_counted_by_its_kind": Call(error=_failure("CDP: boom", "cdp")),
     # The origin's own refusal is counted under its own kind, so a rate-limited host never
     # reads as a broken browser in the stats.
-    "an_origin_refusal_is_counted_as_http_status": Call(
-        error=REFUSED_BY_ORIGIN, expect="OnyxwebError", counted=("http_status",)
-    ),
-    # --- a page cannot give the egress proxy's verdict ------------------------------------------
-    # The proxy sends its verdict in a header, and any origin can send that header. A core
-    # whose browser is not proxied was given no such verdict, so the page is the origin's and
-    # comes back as a page. C18 drives a real Chrome through a real proxy for the rest.
+    "an_origin_refusal_is_counted_as_http_status": Call(error=_failure("boom", "http_status", 429)),
+    # The proxy sends its verdict in a header, which any origin can send. A core whose browser
+    # is not proxied was given no such verdict, so the page is the origin's. C18 has the rest.
     **{
-        f"a_{op}_of_a_page_marked_{verdict}_is_the_page_when_nothing_is_proxied": Call(
+        f"a_{op}_of_a_page_marked_{verdict}_when_nothing_is_proxied": Call(
             op, config={"egress": False}, pages={PUBLIC: _marked(verdict, status)}
         )
         for verdict, status in (("full", 503), ("refused", 403))
         for op in ("fetch", "fetch_all")
     },
-    "a_batch_hands_a_marked_page_back_as_the_page": Call(
-        "batch",
-        urls=(PUBLIC + "a", PUBLIC, PUBLIC + "b"),
+    "a_batch_hands_a_marked_page_back_as_the_page": _batch(
+        (PUBLIC + "a", PUBLIC, PUBLIC + "b"),
         pages={PUBLIC: _marked("full", 503), PUBLIC + "b": _marked("refused", 403, PUBLIC + "b")},
-        items=("page", "page", "page"),
     ),
-    # --- the log: one line, its operation, engine and outcome, and never a secret --------------
-    "a_good_fetch_is_logged": Call(
-        urls=(PUBLIC + "ok",), log=("fetch", "93.184.216.34/ok", "full", "ok")
-    ),
-    "the_query_string_is_never_logged": Call(
-        urls=(PUBLIC + "p?token=SECRET#frag",),
-        log=("93.184.216.34/p",),
-        silent=("SECRET", "token", "frag"),
-    ),
-    "credentials_are_never_logged": Call(
-        urls=("http://bob:hunter2@93.184.216.34/x",),
-        expect="refused_url",
-        log=("refused_url", "93.184.216.34/x"),
-        silent=("hunter2", "bob"),
-    ),
-    "a_failure_logs_its_kind_not_its_message": Call(
-        urls=("http://127.0.0.1/secret?k=v",),
-        expect="refused_url",
-        log=("fetch", "refused_url"),
-        silent=("k=v", "points at"),
-    ),
-    "the_engine_is_named": Call(
-        "screenshot", options={"engine": "shell"}, builds=("shell",), log=("screenshot", "shell")
-    ),
-    # --- built the real way: the client gets the core's limits and the proxy --------------------
-    # The default is a full Chrome, and a challenge is waited out unless a call says not to.
-    "the_default_limits": Call(
-        config={"egress": False},
-        client_kwargs={
-            "engine": "full",
-            "concurrency": 4,
-            "queue_timeout_ms": 10_000,
-            "bypass_anti_bot": True,
-        },
-    ),
-    "a_tighter_queue": Call(
-        config={"egress": False, "queue_ms": 250}, client_kwargs={"queue_timeout_ms": 250}
-    ),
-    "fewer_tabs": Call(
-        config={"egress": False, "concurrency": 2}, client_kwargs={"concurrency": 2}
-    ),
-    # Loopback and link-local skip a proxy unless told not to, so the bypass list is mandatory.
-    "egress_points_the_browser_at_the_proxy": Call(
-        config={"egress": True},
-        client_kwargs={
-            "proxy": lambda url: url.startswith("http://127.0.0.1:") and url[-1].isdigit(),
-            "proxy_bypass_list": "<-loopback>",
-        },
-    ),
-    "no_egress_no_proxy": Call(
-        config={"egress": False}, client_kwargs={"proxy": _ABSENT, "proxy_bypass_list": _ABSENT}
-    ),
+    # The log: 1 line, with its operation, engine and outcome, and never a secret.
+    "a_query_string_and_fragment": Call(urls=(PUBLIC + "p?token=SECRET#frag",)),
+    "credentials_on_a_refused_url": Call(urls=(f"http://bob:{_PASSWORD}@93.184.216.34/x",)),
+    "a_refusal_with_a_query_string": Call(urls=("http://127.0.0.1/secret?k=v",)),
+    # Built the real way: the client gets the core's limits, and the proxy unless egress is off.
+    "the_default_limits": Call(config={"egress": False}, real=True),
+    "a_tighter_queue": Call(config={"egress": False, "queue_ms": 250}, real=True),
+    "fewer_tabs": Call(config={"egress": False, "concurrency": 2}, real=True),
+    "egress_points_the_browser_at_the_proxy": Call(config={"egress": True}, real=True),
 }
 
 
@@ -532,7 +307,7 @@ class _Mortal(FakeClient):
 
 
 class _MortalFactory(FakeClientFactory):
-    """Builds `_Mortal` clients that share one count of deaths."""
+    """Builds `_Mortal` clients that share 1 count of deaths."""
 
     def __init__(self, deaths: int, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -553,48 +328,75 @@ class _Recorder(FakeClient):
         built.append(self)
 
 
-def _token(item: object) -> str:
-    """What an outcome is called in a row: a page, an image, both, a `Refused` code or a class."""
-    if isinstance(item, Refused):
-        return item.code
+def _item(item: object) -> dict[str, Any]:
+    """Give what came back for 1 URL, in short."""
     if isinstance(item, Exception):
-        return type(item).__name__
-    return {
-        RenderResult: "page",
-        bytes: "image",
-        FetchResult: "both",
-        Selected: "selected",
-    }.get(type(item), "list")
-
-
-def _landed(item: object) -> object:
-    """Where a page or a selection says the browser ended up."""
+        return {
+            "raised": type(item).__name__,
+            "code": getattr(item, "code", None),
+            "kind": getattr(item, "kind", None),
+            "url": getattr(item, "url", None),
+            "message": str(item),
+        }
     if isinstance(item, Selected):
-        return item.data["final_url"]
-    return getattr(item, "final_url", None)
+        return {"is": "selected", "views": list(item.data), "final_url": item.data["final_url"]}
+    shape = {RenderResult: "page", bytes: "image", FetchResult: "both"}[type(item)]
+    return {"is": shape, "final_url": getattr(item, "final_url", None)}
+
+
+def _masked(text: str) -> str:
+    """Give text as stored: a time taken, and a port the system chose, written as such."""
+    text = sub(r" in \d+ms", " in {ms}", text)
+    return sub(r"127\.0\.0\.1:\d{4,5}", "127.0.0.1:{port}", text)
+
+
+def _plain(value: object) -> object:
+    """Give a value as its stored form reads back."""
+    return loads(_masked(dumps(value, default=repr)))
+
+
+def _hold_rules(row: Call, got: object, core: ServerCore, log: str) -> None:
+    """Hold the rules every call keeps, whatever its input."""
+    items = got if isinstance(got, list) else [got]
+    stats = core.stats()
+    assert stats["requests"] == (len(row.urls) if row.op == "batch" else 1)
+    failed = [i for i in items if isinstance(i, Exception)]
+    assert sum(stats["failures"].values()) == len(failed), stats["failures"]
+    assert core.pages() == [], "a call held a page"
+    if isinstance(got, list):
+        for url, item in zip(row.urls, got, strict=True):
+            if isinstance(item, RenderResult | Selected):
+                landed = item.data["final_url"] if isinstance(item, Selected) else item.final_url
+                assert landed == url, "a result landed in another URL's place"
+    assert log, "nothing was logged"
+    for url in row.urls:
+        parts = urlsplit(url)
+        for secret in (parts.query, parts.fragment, parts.password):
+            assert not secret or secret not in log, secret
+    for item in failed:
+        assert str(item) not in log, "a failure's message was logged"
 
 
 @pytest.mark.parametrize("name", list(CALLS))
-async def test_a_core_call_gives_its_outcome_and_every_effect(
+async def test_call(
     name: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A call keeps the rules every call keeps, and gives its stored outcome."""
     row = CALLS[name]
     recorded: list[_Recorder] = []
     factory: FakeClientFactory | None = None
-    if row.client_kwargs is not None:
+    if row.real:
         monkeypatch.setattr(onyxweb, "AsyncClient", partial(_Recorder, recorded))
+    elif row.dies:
+        factory = _MortalFactory(row.dies, pages=row.pages, error=row.error)
     else:
-        factory = (
-            _MortalFactory(row.dies, pages=row.pages, error=row.error)
-            if row.dies
-            else FakeClientFactory(pages=row.pages, error=row.error)
-        )
+        factory = FakeClientFactory(pages=row.pages, error=row.error)
     core = ServerCore(factory, config=CoreConfig(**row.config))
     try:
-        options, shot = FetchOptions(**row.options), ShotOptions(**row.shot)
         got: Any
         with caplog.at_level(INFO, logger="onyxweb_server"):
             try:
+                options, shot = FetchOptions(**row.options), ShotOptions(**row.shot)
                 call = getattr(core, row.op)
                 select = {} if row.select is None else {"select": row.select}
                 if row.op == "batch":
@@ -602,105 +404,352 @@ async def test_a_core_call_gives_its_outcome_and_every_effect(
                 else:
                     shape = [options] if row.op == "fetch" else [options, shot]
                     got = await call(row.urls[0], *shape, **select)
-            except Exception as failure:  # the row says which failure it must be
+            except Exception as failure:  # noqa: BLE001  # any escape is the call's outcome
                 got = failure
-        clients = (
-            factory.built if factory is not None else [(c.kwargs["engine"], c) for c in recorded]
-        )
-
-        # The outcome.
-        batch = row.op == "batch"
-        if row.expect == "ok":
-            one = "selected" if row.select is not None else _IMAGE_OF.get(row.op)
-            assert isinstance(got, list) if batch else _token(got) == one, got
-            tokens = tuple(_token(i) for i in got) if batch else ()
-            assert tokens == row.items
-        else:
-            assert isinstance(got, Exception) and _token(got) == row.expect, got
-            for fragment in row.says:
-                assert fragment in str(got), str(got)
-        if batch and row.expect == "ok":
-            landed = ("page", "selected")
-            assert [_landed(i) for i in got if _token(i) in landed] == [
-                u for u, t in zip(row.urls, row.items, strict=True) if t in landed
-            ], "a result landed in another URL's place"
-
-        # Which clients were built, and which URLs reached them with what.
-        tokens_for_work = row.items or (row.expect,)
-        early = all(t in ("refused_url", "refused_option") for t in tokens_for_work)
-        engine = row.options.get("engine", "full")
-        builds = row.builds if row.builds is not None else (() if early else (engine,))
-        assert tuple(e for e, _ in clients) == builds, "clients built beyond what the row says"
-        if row.fetched is not None:
-            reached = row.fetched
-        elif batch:
-            reached = tuple(
-                u for u, t in zip(row.urls, row.items, strict=False) if t != "refused_url"
-            )
-        else:
-            reached = () if early else (row.urls[0],)
-        calls = [entry for _, c in clients for entry in c.fetched]
-        # A retry asks a browser for every one of them again.
-        assert tuple(u for u, _ in calls) == reached * (1 + row.retries)
-        if row.overrides is not None:
-            assert all(o == row.overrides for _, o in calls), calls
-
-        # Every call is counted once, and each failure under its kind.
+        log = "\n".join(r.getMessage() for r in caplog.records if r.name == "onyxweb_server")
+        _hold_rules(row, got, core, log)
+        clients = [(c.kwargs["engine"], c) for c in recorded] if factory is None else factory.built
         stats = core.stats()
-        failing = row.items if batch and row.expect == "ok" else (row.expect,)
-        assert stats["requests"] == (len(row.urls) if batch else 1)
-        counted = row.counted or tuple(_KEYS.get(t, t) for t in failing)
-        assert stats["failures"] == dict(Counter(t for t in counted if t not in _OK))
-        assert (stats["retries"], stats["egress_refusals"]) == (row.retries, 0)
-        assert core.pages() == [], "a call held a page"
-
-        # One or more lines are logged, with what the row wants and never what it forbids.
-        text = "\n".join(r.getMessage() for r in caplog.records if r.name == "onyxweb_server")
-        assert text, "nothing was logged"
-        for fragment in row.log:
-            assert fragment in text, text
-        for fragment in row.silent:
-            assert fragment not in text, text
-
-        # How the real client is built.
-        for key, value in (row.client_kwargs or {}).items():
-            kwargs = clients[0][1].kwargs  # type: ignore[attr-defined]
-            if value is _ABSENT:
-                assert key not in kwargs, key
-            elif callable(value):
-                assert value(kwargs[key]), (key, kwargs[key])
-            else:
-                assert kwargs[key] == value, key
+        shown = {
+            "outcome": [_item(i) for i in got] if isinstance(got, list) else _item(got),
+            "built": [engine for engine, _ in clients],
+            "reached": [[url, overrides] for _, c in clients for url, overrides in c.fetched],
+            "counted": {k: stats[k] for k in ("failures", "retries", "egress_refusals")},
+            "log": log.splitlines(),
+            "client_kwargs": recorded[0].kwargs if recorded else None,
+        }
     finally:
         await core.aclose()
+    check_stored("c14", f"call_{name}", _plain(shown))
 
 
-# Steps (an engine is a fetch through it; "die" kills the newest client) -> the engines built in
-# order, the restarts, which clients ended closed, and the health after each step.
-SEQUENCES: dict[
-    str, tuple[tuple[str, ...], tuple[str, ...], int, tuple[bool, ...], list[dict[str, bool]]]
-] = {
-    "nothing_is_built_before_a_fetch": ((), (), 0, (), []),
-    "one_client_per_engine_built_when_first_used": (
-        ("shell", "shell", "full"),
-        ("shell", "full"),
-        0,
-        (False, False),
-        [{"shell": True}, {"shell": True}, {"shell": True, "full": True}],
+@dataclass(frozen=True)
+class Store:
+    """Pages held (or used) in order on a store, and its caps."""
+
+    cap: int
+    ops: tuple[tuple[str, str], ...]  # ("hold" | "use", page name; "name@v2" is another capture)
+    max_bytes: int = 10**9
+    sizes: dict[str, int] = field(default_factory=dict)  # page name -> bytes of padding
+    by_argument: bool = False  # set the cap with `ServerCore(max_pages=...)`, not the config
+
+
+_ABC: Final[tuple[tuple[str, str], ...]] = (("hold", "alpha"), ("hold", "beta"), ("hold", "gamma"))
+_THOUSANDS: Final[dict[str, int]] = {"alpha": 1000, "beta": 1000, "gamma": 1000}
+STORES: Final[dict[str, Store]] = {
+    "under_the_cap_keeps_everything": Store(3, _ABC[:2]),
+    "the_oldest_goes_first": Store(2, _ABC),
+    "the_cap_can_be_an_argument": Store(2, _ABC, by_argument=True),
+    "using_a_page_saves_it": Store(2, (*_ABC[:2], ("use", "alpha"), _ABC[2])),
+    "a_second_hold_is_a_use_not_growth": Store(2, (*_ABC[:2], ("hold", "alpha"), _ABC[2])),
+    "an_id_names_one_capture": Store(5, (("hold", "alpha"), ("hold", "alpha@v2"))),
+    "bytes_evict_the_oldest": Store(10, _ABC, max_bytes=2500, sizes=_THOUSANDS),
+    "using_a_page_saves_it_from_the_byte_cap": Store(
+        10, (*_ABC[:2], ("use", "alpha"), _ABC[2]), max_bytes=2500, sizes=_THOUSANDS
     ),
-    # A Chrome that died leaves its client useless; the next fetch gets a fresh one.
-    "a_dead_client_is_replaced_and_closed_on_the_next_fetch": (
-        ("shell", "die", "shell"),
-        ("shell", "shell"),
-        1,
-        (True, False),
-        [{"shell": True}, {"shell": False}, {"shell": True}],
+    "one_large_page_can_push_out_several": Store(
+        10, _ABC, max_bytes=2500, sizes={"alpha": 500, "beta": 500, "gamma": 2000}
+    ),
+    "a_page_bigger_than_the_store_is_refused": Store(
+        10, _ABC[:2], max_bytes=1500, sizes={"alpha": 500, "beta": 2000}
     ),
 }
 
 
+def _capture(name: str, pad: int = 0) -> RenderResult:
+    return RenderResult(
+        f"<html><body>{name.upper()}_BODY{'x' * pad}</body></html>",
+        final_url=PUBLIC + name.split("@")[0],
+    )
+
+
+@pytest.mark.parametrize("name", list(STORES))
+def test_store(name: str) -> None:
+    """A store gives its stored pages held and refusals; an id names 1 capture."""
+    row = STORES[name]
+    core = (
+        ServerCore(max_pages=row.cap, config=CoreConfig(max_store_bytes=row.max_bytes))
+        if row.by_argument
+        else ServerCore(config=CoreConfig(max_pages=row.cap, max_store_bytes=row.max_bytes))
+    )
+    ids: dict[str, str] = {}
+    refused: dict[str, str] = {}
+    for op, page in row.ops:
+        if op == "use":
+            core.page(ids[page])
+            continue
+        try:
+            got = core.hold(_capture(page, row.sizes.get(page, 0)))
+        except Refused as refusal:
+            refused[page] = f"{refusal.code}: {refusal}"
+            continue
+        assert ids.setdefault(page, got) == got, "the same page got a new id"
+    assert len(set(ids.values())) == len(ids), "2 captures shared an id"
+    listed = {page_id for page_id, _, _ in core.pages()}
+    held = sorted(page for page, page_id in ids.items() if page_id in listed)
+    for page in held:
+        assert page.split("@")[0].upper() in core.page(ids[page]).html
+    gone = {}
+    for page in sorted(set(ids) - set(held)):
+        with pytest.raises(ValueError, match=r"^no page ") as lost:
+            core.page(ids[page])
+        gone[page] = str(lost.value).replace(ids[page], "{id}")
+    stats = core.stats()
+    shown = {
+        "held": held,
+        "gone": gone,
+        "refused": refused,
+        "held_bytes": stats["held_bytes"],
+        "held_pages": stats["held_pages"],
+    }
+    check_stored("c14", f"store_{name}", shown)
+
+
+# Environment (or, when it is empty, keyword arguments) -> the limits it sets, or the refusal.
+LIMITS: Final[dict[str, tuple[dict[str, str], dict[str, Any]]]] = {
+    "defaults": ({}, {}),
+    "every_limit_can_be_set": (
+        {
+            "ONYXWEB_SERVER_MAX_PAGES": "7",
+            "ONYXWEB_SERVER_MAX_STORE_BYTES": "1000",
+            "ONYXWEB_SERVER_MAX_PAGE_BYTES": "500",
+            "ONYXWEB_SERVER_MAX_BATCH": "3",
+            "ONYXWEB_SERVER_MAX_WAIT_MS": "2000",
+            "ONYXWEB_SERVER_MAX_TIMEOUT_MS": "9000",
+            "ONYXWEB_SERVER_QUEUE_MS": "250",
+            "ONYXWEB_SERVER_CONCURRENCY": "2",
+        },
+        {},
+    ),
+    "egress_can_be_turned_off": ({"ONYXWEB_SERVER_EGRESS": "0"}, {}),
+    "egress_says_what_it_takes": ({"ONYXWEB_SERVER_EGRESS": "maybe"}, {}),
+    "a_limit_of_zero": ({"ONYXWEB_SERVER_MAX_BATCH": "0"}, {}),
+    "a_store_needs_room_for_a_page": ({"ONYXWEB_SERVER_MAX_PAGES": "0"}, {}),
+    "not_a_number": ({"ONYXWEB_SERVER_QUEUE_MS": "soon"}, {}),
+    "a_direct_limit_of_zero": ({}, {"max_pages": 0}),
+}
+
+
+@pytest.mark.parametrize("name", list(LIMITS))
+def test_limits(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """The environment, or keyword arguments, give the stored limits or refusal."""
+    variables, kwargs = LIMITS[name]
+    for var in [v for v in environ if v.startswith("ONYXWEB_SERVER_")]:
+        monkeypatch.delenv(var)
+    for var, value in variables.items():
+        monkeypatch.setenv(var, value)
+    try:
+        config = CoreConfig(**kwargs) if kwargs else CoreConfig.from_env()
+    except ValueError as refusal:
+        shown: object = {"refused": str(refusal)}
+    else:
+        shown = {"limits": asdict(config)}
+    check_stored("c14", f"limits_{name}", _plain(shown))
+
+
+Readings = dict[str, Any]
+Scenario = Callable[[pytest.MonkeyPatch], Awaitable[Readings]]
+
+
+async def _engines(_mp: pytest.MonkeyPatch) -> Readings:
+    """Fetch through engines and past a dead client, to show how clients are built and replaced."""
+    factory = FakeClientFactory()
+    core = ServerCore(factory)
+    health = [core.health()]
+    for step in ("shell", "shell", "full", "die", "full"):
+        if step == "die":
+            factory.built[-1][1].die()
+        else:
+            await core.fetch(PUBLIC, FetchOptions(engine=step))
+        health.append(core.health())
+    readings = {
+        "built": factory.engines,
+        "restarts": core.stats()["restarts"],
+        "closed": [c.closed for _, c in factory.built],
+        "health": health,
+    }
+    await core.aclose()
+    return readings
+
+
+def _tabs(factory: FakeClientFactory, at: int = 0) -> list[Readings]:
+    """Give each session tab of a client: the URLs it served, and whether it is closed."""
+    return [
+        {"served": [url for url, _ in s.fetched], "closed": s.closed}
+        for s in factory.built[at][1].sessions
+    ]
+
+
+async def _session(core: ServerCore, url: str, session: str) -> str:
+    """Fetch on a session; give what came back, in short."""
+    try:
+        await core.fetch(f"https://example.com/{url}", session=session)
+    except Exception as failure:  # noqa: BLE001  # any escape is the reading
+        why = getattr(failure, "code", None) or getattr(failure, "kind", None)
+        return f"{type(failure).__name__}: {why}"
+    return "ok"
+
+
+async def _one_tab_per_id(_mp: pytest.MonkeyPatch) -> Readings:
+    factory = FakeClientFactory()
+    core = ServerCore(factory, config=CoreConfig(egress=False))
+    for url, session in (("a", "alpha"), ("b", "alpha"), ("c", "beta")):
+        await _session(core, url, session)
+    await core.aclose()
+    return {"tabs": _tabs(factory)}
+
+
+async def _close_and_reuse(_mp: pytest.MonkeyPatch) -> Readings:
+    factory = FakeClientFactory()
+    core = ServerCore(factory, config=CoreConfig(egress=False))
+    await _session(core, "a", "alpha")
+    closed = [await core.close_session("alpha")]
+    count = core.session_count()
+    await _session(core, "b", "alpha")
+    closed.append(await core.close_session("never-opened"))
+    readings = {"closed": closed, "count_after_close": count, "tabs": _tabs(factory)}
+    await core.aclose()
+    return readings
+
+
+async def _expires_from_last_use(mp: pytest.MonkeyPatch) -> Readings:
+    now = [0.0]
+    mp.setattr("onyxweb_server.core.monotonic", lambda: now[0])
+    factory = FakeClientFactory()
+    core = ServerCore(factory, config=CoreConfig(egress=False, session_ttl_ms=1000))
+    # Measured from the last use: at 1.5 the session idled 0.6 s, though it began 1.5 s ago.
+    for at, url in ((0.0, "a"), (0.9, "b"), (1.5, "c"), (3.0, "d")):
+        now[0] = at
+        await _session(core, url, "alpha")
+    await core.aclose()
+    return {"tabs": _tabs(factory)}
+
+
+async def _expires_alone(_mp: pytest.MonkeyPatch) -> Readings:
+    factory = FakeClientFactory()
+    core = ServerCore(factory, config=CoreConfig(egress=False, session_ttl_ms=100))
+    await _session(core, "a", "alpha")
+    await sleep(0.3)  # 3 TTLs; nothing else calls into the core meanwhile
+    readings = {"tabs": _tabs(factory), "count": core.session_count()}
+    await core.aclose()
+    return readings
+
+
+async def _past_the_cap(_mp: pytest.MonkeyPatch) -> Readings:
+    factory = FakeClientFactory()
+    core = ServerCore(factory, config=CoreConfig(egress=False, max_sessions=1))
+    got = [await _session(core, "a", "alpha")]
+    try:
+        await core.fetch("https://example.com/b", session="beta")
+    except Refused as refusal:
+        got.append(f"{refusal.code}: {refusal}")
+    readings = {"got": got, "count": core.session_count(), "tabs": _tabs(factory)}
+    await core.aclose()
+    return readings
+
+
+async def _bad_ids(_mp: pytest.MonkeyPatch) -> Readings:
+    core = ServerCore(FakeClientFactory(), config=CoreConfig(egress=False))
+    got = [await _session(core, "a", bad) for bad in ("", "x" * 201)]
+    readings = {"got": got, "count": core.session_count()}
+    await core.aclose()
+    return readings
+
+
+async def _batch_on_a_session(_mp: pytest.MonkeyPatch) -> Readings:
+    factory = FakeClientFactory()
+    core = ServerCore(factory, config=CoreConfig(egress=False))
+    results = await core.batch(["https://example.com/a", "https://example.com/b"], session="alpha")
+    await core.aclose()
+    return {"items": [_item(i) for i in results], "tabs": _tabs(factory)}
+
+
+async def _cap_under_a_crowd(mp: pytest.MonkeyPatch) -> Readings:
+    """4 ids at once on a cap of 2, with a launch awaited inside admission, as a real 1 is."""
+    factory = FakeClientFactory()
+    core = ServerCore(factory, config=CoreConfig(egress=False, max_sessions=2))
+    real_get = core._pool.get  # noqa: SLF001  # the launch window under test
+
+    async def slow_get(engine: str) -> Any:
+        await sleep(0)
+        return await real_get(engine)
+
+    mp.setattr(core._pool, "get", slow_get)  # noqa: SLF001  # the launch window under test
+    got = await gather(*(_session(core, str(n), f"s{n}") for n in range(4)))
+    readings = {"got": sorted(got), "count": core.session_count()}
+    await core.aclose()
+    return readings
+
+
+def _ended(*, during: bool) -> Scenario:
+    """Give a scenario: a session's browser dies between fetches or during 1."""
+
+    async def scenario(_mp: pytest.MonkeyPatch) -> Readings:
+        factory = _MortalFactory(1) if during else FakeClientFactory()
+        core = ServerCore(factory, config=CoreConfig(egress=False))
+        got = []
+        if not during:
+            got.append(await _session(core, "a", "alpha"))
+            factory.built[0][1].die()
+        try:
+            await core.fetch("https://example.com/b", session="alpha")
+        except onyxweb.ChromeExitedError as lost:
+            told = f"{getattr(lost, 'kind', None)} {getattr(lost, 'url', None)}"
+            got.append(f"{type(lost).__name__}: {told}")
+        stats = core.stats()
+        got.append(await _session(core, "c", "alpha"))
+        readings = {
+            "got": got,
+            "sessions_after_the_loss": stats["sessions"],
+            "retries": stats["retries"],
+            "tabs": [_tabs(factory, at) for at in range(len(factory.built))],
+            "count": core.session_count(),
+        }
+        await core.aclose()
+        return readings
+
+    return scenario
+
+
+async def _batch_loses_its_browser(_mp: pytest.MonkeyPatch) -> Readings:
+    factory = _MortalFactory(1)
+    core = ServerCore(factory, config=CoreConfig(egress=False))
+    urls = ["https://example.com/a", "https://example.com/b", "https://example.com/c"]
+    results = await core.batch(urls, session="alpha")
+    readings = {
+        "items": [_item(i) for i in results],
+        "reached": [url for _, c in factory.built for url, _ in c.fetched],
+        "built": factory.engines,
+        "count": core.session_count(),
+    }
+    await core.aclose()
+    return readings
+
+
+SCENARIOS: Final[dict[str, Scenario]] = {
+    "clients_per_engine_and_replaced_when_dead": _engines,
+    "a_session_is_one_tab_per_id": _one_tab_per_id,
+    "a_closed_session_gives_its_tab_back": _close_and_reuse,
+    "an_idle_session_expires_from_its_last_use": _expires_from_last_use,
+    "an_idle_session_expires_with_no_later_request": _expires_alone,
+    "a_session_past_the_cap": _past_the_cap,
+    "an_unusable_session_id": _bad_ids,
+    "a_batch_on_a_session_takes_turns_on_one_tab": _batch_on_a_session,
+    "the_session_cap_under_a_crowd": _cap_under_a_crowd,
+    "a_session_whose_browser_died_between_fetches": _ended(during=False),
+    "a_session_whose_browser_dies_during_a_fetch": _ended(during=True),
+    "a_batch_whose_session_loses_its_browser": _batch_loses_its_browser,
+}
+
+
+@pytest.mark.parametrize("name", list(SCENARIOS))
+async def test_scenario(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """A run of calls gives its stored readings."""
+    check_stored("c14", f"scenario_{name}", _plain(await SCENARIOS[name](monkeypatch)))
+
+
 def _full_page() -> RenderResult:
-    """A page with something in every view, so a selection that reads the wrong one shows."""
+    """Build a page with something in every view, so a selection that reads the wrong 1 shows."""
     html = (
         "<html><head><title>Doc</title>"
         '<meta property="article:published_time" content="2024-05-02T00:00:00Z">'
@@ -723,17 +772,13 @@ def _full_page() -> RenderResult:
             "HTTP/1.1 200 OK\r\n",
             Hashes(md5="m", mmh3=7, sha256="s"),
         ),
-        anti_bot=AntiBot("cloudflare", "challenge", True),
+        anti_bot=AntiBot("cloudflare", "challenge", resolved=True),
     )
 
 
 @pytest.mark.parametrize("name", list(VIEWS))
-async def test_a_selected_view_is_the_pages_own(name: str) -> None:
-    """Each name answers with that view of the page, encoded as the snapshot encodes it.
-
-    New test: the CALLS table checks a call's mechanics; this checks what a selection holds,
-    which a caller stores, so it must agree with the page and with the page's snapshot.
-    """
+async def test_view(name: str) -> None:
+    """Each name answers with that view of the page, encoded as the snapshot encodes it."""
     page = _full_page()
     core = ServerCore(FakeClientFactory(pages={PUBLIC: page}), config=CoreConfig(egress=False))
     try:
@@ -756,12 +801,8 @@ async def test_a_selected_view_is_the_pages_own(name: str) -> None:
     assert loads(dumps(got)) == got, "not plain JSON"
 
 
-async def test_the_same_names_give_the_same_bytes() -> None:
-    """How a caller lists the names changes nothing, and naming none answers with the verdict.
-
-    New test: a caller stores a selection and compares it later, so its bytes must follow from
-    which views were named, never from their order or repeats.
-    """
+async def test_same_bytes() -> None:
+    """How a caller lists the names changes nothing, and naming none answers with the verdict."""
     core = ServerCore(
         FakeClientFactory(pages={PUBLIC: _full_page()}), config=CoreConfig(egress=False)
     )
@@ -784,20 +825,16 @@ async def test_the_same_names_give_the_same_bytes() -> None:
 
 # What a page offers that `select` does not, and why. A view the library gains must be added to
 # `VIEWS` or here, or the test below fails.
-NOT_SELECTABLE: dict[str, str] = {
+NOT_SELECTABLE: Final[dict[str, str]] = {
     "dom": "a parser handle, not data",
-    "content": "regroups buckets that are selectable one by one",
-    "resources": "regroups buckets that are selectable one by one",
+    "content": "regroups buckets that are selectable 1 by 1",
+    "resources": "regroups buckets that are selectable 1 by 1",
     "post_load_results": "the server runs no caller scripts, so there are never any",
 }
 
 
-def test_every_view_of_a_page_is_selectable_or_said_not_to_be() -> None:
-    """Every public view of `RenderResult` is a name in `VIEWS` or in `NOT_SELECTABLE`.
-
-    New test: a view the library gains and the server never offers is an absence, which only a
-    comparison of the two lists can show.
-    """
+def test_view_list() -> None:
+    """Every public view of `RenderResult` is a name in `VIEWS` or in `NOT_SELECTABLE`."""
     public = {
         name
         for name, value in vars(RenderResult).items()
@@ -806,422 +843,3 @@ def test_every_view_of_a_page_is_selectable_or_said_not_to_be() -> None:
     public |= {name for name in get_annotations(RenderResult) if not name.startswith("_")}
     assert set(VIEWS).isdisjoint(NOT_SELECTABLE)
     assert set(VIEWS) | set(NOT_SELECTABLE) == public
-
-
-@pytest.mark.parametrize("name", list(SEQUENCES))
-async def test_clients_are_built_once_per_engine_and_replaced_when_dead(name: str) -> None:
-    steps, built, restarts, closed, healths = SEQUENCES[name]
-    factory = FakeClientFactory()
-    core = ServerCore(factory)
-    seen: list[dict[str, bool]] = []
-    for step in steps:
-        if step == "die":
-            factory.built[-1][1].die()
-        else:
-            await core.fetch(PUBLIC, FetchOptions(engine=step))
-        seen.append(core.health())
-    assert tuple(factory.engines) == built
-    assert core.stats()["restarts"] == restarts
-    assert tuple(c.closed for _, c in factory.built) == closed
-    assert seen == healths
-
-
-@dataclass(frozen=True)
-class Eviction:
-    """Pages held (or used) in order on a store, and the pages left."""
-
-    cap: int
-    ops: tuple[tuple[str, str], ...]  # ("hold" | "use", page name; "name@v2" is another capture)
-    held: tuple[str, ...]
-    max_bytes: int = 10**9
-    sizes: dict[str, int] = field(default_factory=dict)  # page name -> bytes of padding
-    refused: tuple[str, ...] = ()  # pages that must be refused as too large for the store
-    by_argument: bool = False  # set the cap with `ServerCore(max_pages=...)`, not the config
-
-
-EVICTIONS: dict[str, Eviction] = {
-    "under_the_cap_keeps_everything": Eviction(
-        3, (("hold", "alpha"), ("hold", "beta")), ("alpha", "beta")
-    ),
-    "the_oldest_goes_first": Eviction(
-        2, (("hold", "alpha"), ("hold", "beta"), ("hold", "gamma")), ("beta", "gamma")
-    ),
-    "the_cap_can_be_an_argument": Eviction(
-        2,
-        (("hold", "alpha"), ("hold", "beta"), ("hold", "gamma")),
-        ("beta", "gamma"),
-        by_argument=True,
-    ),
-    "using_a_page_saves_it": Eviction(
-        2,
-        (("hold", "alpha"), ("hold", "beta"), ("use", "alpha"), ("hold", "gamma")),
-        ("alpha", "gamma"),
-    ),
-    # One page held twice is one entry with one id, not two.
-    "a_second_hold_is_a_use_not_growth": Eviction(
-        2,
-        (("hold", "alpha"), ("hold", "beta"), ("hold", "alpha"), ("hold", "gamma")),
-        ("alpha", "gamma"),
-    ),
-    # A page whose content changed is a new capture with a new id; the old id keeps the old content.
-    "an_id_names_one_capture": Eviction(
-        5, (("hold", "alpha"), ("hold", "alpha@v2")), ("alpha", "alpha@v2")
-    ),
-    # The byte cap evicts as the count cap does: least recently used first.
-    "bytes_evict_the_oldest": Eviction(
-        10,
-        (("hold", "alpha"), ("hold", "beta"), ("hold", "gamma")),
-        ("beta", "gamma"),
-        max_bytes=2500,
-        sizes={"alpha": 1000, "beta": 1000, "gamma": 1000},
-    ),
-    "using_a_page_saves_it_from_the_byte_cap": Eviction(
-        10,
-        (("hold", "alpha"), ("hold", "beta"), ("use", "alpha"), ("hold", "gamma")),
-        ("alpha", "gamma"),
-        max_bytes=2500,
-        sizes={"alpha": 1000, "beta": 1000, "gamma": 1000},
-    ),
-    "one_large_page_can_push_out_several": Eviction(
-        10,
-        (("hold", "alpha"), ("hold", "beta"), ("hold", "gamma")),
-        ("gamma",),
-        max_bytes=2500,
-        sizes={"alpha": 500, "beta": 500, "gamma": 2000},
-    ),
-    "a_page_bigger_than_the_store_is_refused": Eviction(
-        10,
-        (("hold", "alpha"), ("hold", "beta")),
-        ("alpha",),
-        max_bytes=1500,
-        sizes={"alpha": 500, "beta": 2000},
-        refused=("beta",),
-    ),
-}
-
-
-def _capture(name: str, pad: int = 0) -> RenderResult:
-    return RenderResult(
-        f"<html><body>{name.upper()}_BODY{'x' * pad}</body></html>",
-        final_url=PUBLIC + name.split("@")[0],
-    )
-
-
-@pytest.mark.parametrize("name", list(EVICTIONS))
-def test_the_store_holds_at_most_its_caps(name: str) -> None:
-    row = EVICTIONS[name]
-    limits = CoreConfig(max_pages=row.cap, max_store_bytes=row.max_bytes)
-    core = (
-        ServerCore(max_pages=row.cap, config=CoreConfig(max_store_bytes=row.max_bytes))
-        if row.by_argument
-        else ServerCore(config=limits)
-    )
-    ids: dict[str, str] = {}
-    for op, page in row.ops:
-        if op == "hold" and page in row.refused:
-            with pytest.raises(Refused, match="ONYXWEB_SERVER_MAX_STORE_BYTES") as exc:
-                core.hold(_capture(page, row.sizes.get(page, 0)))
-            assert exc.value.code == "too_large"
-        elif op == "hold":
-            got = core.hold(_capture(page, row.sizes.get(page, 0)))
-            assert ids.setdefault(page, got) == got, "the same page got a new id"
-        else:
-            core.page(ids[page])
-    assert len(set(ids.values())) == len(ids), "two captures shared an id"
-    assert not set(ids) & set(row.refused), "a refused page was held"
-    listed = {page_id for page_id, _, _ in core.pages()}
-    stats = core.stats()
-    assert stats["held_pages"] == len(row.held)
-    assert stats["held_bytes"] == sum(
-        len(_capture(name, row.sizes.get(name, 0)).html.encode()) for name in row.held
-    )
-    for page, page_id in ids.items():
-        assert (page_id in listed) == (page in row.held), (page, listed)
-        if page in row.held:
-            assert page.upper() in core.page(page_id).html
-        else:
-            with pytest.raises(ValueError, match="fetch the URL again"):
-                core.page(page_id)
-
-
-# Environment (or, when empty, keyword arguments) -> the limits it sets, or the message refusing it.
-ENV: dict[str, tuple[dict[str, str], dict[str, Any], dict[str, Any] | str]] = {
-    "defaults": (
-        {},
-        {},
-        {
-            "max_pages": 50,
-            "max_store_bytes": 256 * 1024 * 1024,
-            "max_page_bytes": 20 * 1024 * 1024,
-            "max_batch": 50,
-            "max_wait_ms": 30_000,
-            "max_timeout_ms": 60_000,
-            "queue_ms": 10_000,
-            "concurrency": 4,
-            "egress": True,
-        },
-    ),
-    "every_limit_can_be_set": (
-        {
-            "ONYXWEB_SERVER_MAX_PAGES": "7",
-            "ONYXWEB_SERVER_MAX_STORE_BYTES": "1000",
-            "ONYXWEB_SERVER_MAX_PAGE_BYTES": "500",
-            "ONYXWEB_SERVER_MAX_BATCH": "3",
-            "ONYXWEB_SERVER_MAX_WAIT_MS": "2000",
-            "ONYXWEB_SERVER_MAX_TIMEOUT_MS": "9000",
-            "ONYXWEB_SERVER_QUEUE_MS": "250",
-            "ONYXWEB_SERVER_CONCURRENCY": "2",
-        },
-        {},
-        {
-            "max_pages": 7,
-            "max_store_bytes": 1000,
-            "max_page_bytes": 500,
-            "max_batch": 3,
-            "max_wait_ms": 2000,
-            "max_timeout_ms": 9000,
-            "queue_ms": 250,
-            "concurrency": 2,
-        },
-    ),
-    "egress_can_be_turned_off": ({"ONYXWEB_SERVER_EGRESS": "0"}, {}, {"egress": False}),
-    "egress_says_what_it_takes": ({"ONYXWEB_SERVER_EGRESS": "maybe"}, {}, "ONYXWEB_SERVER_EGRESS"),
-    "a_limit_of_zero": (
-        {"ONYXWEB_SERVER_MAX_BATCH": "0"},
-        {},
-        "ONYXWEB_SERVER_MAX_BATCH must be at least 1, got 0",
-    ),
-    "a_store_needs_room_for_a_page": (
-        {"ONYXWEB_SERVER_MAX_PAGES": "0"},
-        {},
-        "ONYXWEB_SERVER_MAX_PAGES must be at least 1",
-    ),
-    "not_a_number": (
-        {"ONYXWEB_SERVER_QUEUE_MS": "soon"},
-        {},
-        "ONYXWEB_SERVER_QUEUE_MS must be a whole number, got 'soon'",
-    ),
-    "a_direct_limit_of_zero": ({}, {"max_pages": 0}, "max_pages must be at least 1, got 0"),
-}
-
-
-@pytest.mark.parametrize("name", list(ENV))
-def test_the_limits_come_from_the_environment_or_arguments(
-    monkeypatch: pytest.MonkeyPatch, name: str
-) -> None:
-    variables, kwargs, expected = ENV[name]
-    for var in [v for v in environ if v.startswith("ONYXWEB_SERVER_")]:
-        monkeypatch.delenv(var)
-    for var, value in variables.items():
-        monkeypatch.setenv(var, value)
-
-    def build() -> CoreConfig:
-        return CoreConfig(**kwargs) if kwargs else CoreConfig.from_env()
-
-    if isinstance(expected, str):
-        with pytest.raises(ValueError, match=expected):
-            build()
-        return
-    config = build()
-    for attr, value in expected.items():
-        assert getattr(config, attr) == value, attr
-
-
-async def test_a_session_is_one_tab_for_every_fetch_that_names_it() -> None:
-    """An id holds one tab: its fetches land there in order, and a second id gets its own."""
-    factory = FakeClientFactory()
-    core = ServerCore(factory, config=CoreConfig(egress=False))
-    try:
-        await core.fetch("https://example.com/a", session="alpha")
-        await core.fetch("https://example.com/b", session="alpha")
-        await core.fetch("https://example.com/c", session="beta")
-        client = factory.built[0][1]
-        assert len(client.sessions) == 2, "one tab per id, not one per fetch"
-        assert [url for url, _ in client.sessions[0].fetched] == [
-            "https://example.com/a",
-            "https://example.com/b",
-        ]
-        assert [url for url, _ in client.sessions[1].fetched] == ["https://example.com/c"]
-    finally:
-        await core.aclose()
-
-
-async def test_a_closed_session_gives_its_tab_back_and_the_next_fetch_opens_another() -> None:
-    """Closing is explicit and idempotent: the tab returns, and a reused id starts clean."""
-    factory = FakeClientFactory()
-    core = ServerCore(factory, config=CoreConfig(egress=False))
-    try:
-        await core.fetch("https://example.com/a", session="alpha")
-        assert await core.close_session("alpha") is True
-        client = factory.built[0][1]
-        assert client.sessions[0].closed is True
-        assert core.session_count() == 0
-        await core.fetch("https://example.com/b", session="alpha")
-        assert len(client.sessions) == 2, "the id is the caller's; the tab behind it is new"
-        assert client.sessions[1].closed is False
-        assert await core.close_session("never-opened") is False
-    finally:
-        await core.aclose()
-
-
-async def test_an_idle_session_expires_and_gives_its_tab_back(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The TTL is measured from the last use, so a session in use is never expired under it."""
-    now = [0.0]
-    monkeypatch.setattr("onyxweb_server.core.monotonic", lambda: now[0])
-    factory = FakeClientFactory()
-    core = ServerCore(factory, config=CoreConfig(egress=False, session_ttl_ms=1000))
-    try:
-        await core.fetch("https://example.com/a", session="alpha")
-        client = factory.built[0][1]
-        now[0] = 0.5
-        await core.fetch("https://example.com/b", session="alpha")
-        assert len(client.sessions) == 1, "inside the TTL the same tab serves the next fetch"
-        now[0] = 2.0  # 1.5 s after the last use at 0.5, past a 1000 ms TTL
-        await core.fetch("https://example.com/c", session="alpha")
-        assert client.sessions[0].closed is True, "the idle tab went back to the pool"
-        assert len(client.sessions) == 2
-    finally:
-        await core.aclose()
-
-
-async def test_a_session_past_the_cap_is_refused_naming_the_way_out() -> None:
-    """The cap is a 503-class refusal whose message says how to get in; nothing is built for it."""
-    factory = FakeClientFactory()
-    core = ServerCore(factory, config=CoreConfig(egress=False, max_sessions=1))
-    try:
-        await core.fetch("https://example.com/a", session="alpha")
-        with pytest.raises(RefusedSession) as refusal:
-            await core.fetch("https://example.com/b", session="beta")
-        assert refusal.value.code == "refused_session"
-        assert "ONYXWEB_SERVER_MAX_SESSIONS" in str(refusal.value)
-        assert core.session_count() == 1
-        assert factory.built[0][1].sessions[-1].closed is False, "the held tab is untouched"
-    finally:
-        await core.aclose()
-
-
-async def test_an_unusable_session_id_is_a_malformed_request_not_a_full_server() -> None:
-    """A bad id is the caller's error, so it is not reported as the cap being reached."""
-    core = ServerCore(FakeClientFactory(), config=CoreConfig(egress=False))
-    try:
-        for bad in ("", "x" * 201):
-            with pytest.raises(RefusedOption):
-                await core.fetch("https://example.com/a", session=bad)
-        assert core.session_count() == 0
-    finally:
-        await core.aclose()
-
-
-async def test_a_batch_sharing_a_session_takes_its_turns_on_one_tab() -> None:
-    """A batch on a session is a run of fetches on one tab, not a fan-out across the pool."""
-    factory = FakeClientFactory()
-    core = ServerCore(factory, config=CoreConfig(egress=False))
-    urls = ["https://example.com/a", "https://example.com/b"]
-    try:
-        results = await core.batch(urls, session="alpha")
-        client = factory.built[0][1]
-        assert len(client.sessions) == 1
-        assert [url for url, _ in client.sessions[0].fetched] == urls
-        assert all(not isinstance(item, Exception) for item in results), "each URL answered"
-        assert len(results) == len(urls)
-    finally:
-        await core.aclose()
-
-
-async def test_the_session_cap_holds_when_the_first_requests_arrive_together(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Admission is serialised: a launch awaited inside it cannot let four ids past a cap of two.
-
-    The fake client opens a session without yielding, so the launch is stood in for: a real first
-    use awaits Chrome, and that await is the window the cap and the id both raced through.
-    """
-    factory = FakeClientFactory()
-    core = ServerCore(factory, config=CoreConfig(egress=False, max_sessions=2))
-    real_get = core._pool.get
-
-    async def slow_get(engine: str) -> Any:
-        await sleep(0)
-        return await real_get(engine)
-
-    monkeypatch.setattr(core._pool, "get", slow_get)
-    try:
-        results = await gather(
-            *(core.fetch(f"https://example.com/{i}", session=f"s{i}") for i in range(4)),
-            return_exceptions=True,
-        )
-        served = [item for item in results if not isinstance(item, BaseException)]
-        refused = [item for item in results if isinstance(item, RefusedSession)]
-        assert len(served) == 2, f"{len(served)} served, past a cap of 2"
-        assert len(refused) == 2
-        assert core.session_count() == 2
-    finally:
-        await core.aclose()
-
-
-@pytest.mark.parametrize("dies", ["between_fetches", "during_a_fetch"])
-async def test_a_session_ends_with_its_browser_and_says_so_once(dies: str) -> None:
-    """A session cannot outlive the browser its tab lived in, and its next call says so, once.
-
-    The call is answered with the browser's exit and is not retried: a fresh tab holds none of
-    what the session's pages stored, so a retry could answer a page that looks right and is not.
-    The id then opens a new session. `between_fetches` is a browser that died while the session
-    idled: the pool replaces it before the session's stale tab is tried, so the library's own
-    answer there is a "Client is closed" with no kind. `during_a_fetch` is the exit the library
-    names itself.
-    """
-    factory = _MortalFactory(1) if dies == "during_a_fetch" else FakeClientFactory()
-    core = ServerCore(factory, config=CoreConfig(egress=False))
-    try:
-        if dies == "between_fetches":
-            await core.fetch("https://example.com/a", session="alpha")
-            factory.built[0][1].die()
-            assert core.session_count() == 0, "a session whose browser is gone holds no tab"
-        with pytest.raises(onyxweb.ChromeExitedError) as lost:
-            await core.fetch("https://example.com/b", session="alpha")
-        told = (getattr(lost.value, "kind", None), getattr(lost.value, "url", None))
-        assert told == ("chrome_exited", "https://example.com/b")
-        first = factory.built[0][1]
-        assert first.sessions[0].closed is True
-        assert core.session_count() == 0 and core.stats()["sessions"] == 0
-        assert core.stats()["retries"] == 0, "a session fetch is not retried on a fresh tab"
-        await core.fetch("https://example.com/c", session="alpha")
-        second = factory.built[1][1]
-        assert [url for url, _ in second.sessions[0].fetched] == ["https://example.com/c"]
-        assert core.session_count() == 1, "the id opened a new session on the new browser"
-    finally:
-        await core.aclose()
-
-
-async def test_a_batch_whose_session_loses_its_browser_answers_each_url_left_as_the_exit() -> None:
-    """The URLs left are not tried on a fresh tab: each is the exit, under its own URL."""
-    factory = _MortalFactory(1)
-    core = ServerCore(factory, config=CoreConfig(egress=False))
-    urls = ["https://example.com/a", "https://example.com/b", "https://example.com/c"]
-    try:
-        results = await core.batch(urls, session="alpha")
-        assert [type(item) for item in results] == [onyxweb.ChromeExitedError] * 3
-        assert [getattr(item, "url", None) for item in results] == urls
-        assert {getattr(item, "kind", None) for item in results} == {"chrome_exited"}
-        assert [url for url, _ in factory.built[0][1].fetched] == urls[:1], "the rest never ran"
-        assert len(factory.built) == 1, "and no other browser was asked for them"
-        assert core.session_count() == 0
-    finally:
-        await core.aclose()
-
-
-async def test_an_idle_session_expires_without_any_later_session_request() -> None:
-    """The reaper expires an idle session on its own, so a caller that died cannot pin a tab."""
-    factory = FakeClientFactory()
-    core = ServerCore(factory, config=CoreConfig(egress=False, session_ttl_ms=100))
-    try:
-        await core.fetch("https://example.com/a", session="alpha")
-        client = factory.built[0][1]
-        assert client.sessions[0].closed is False
-        await sleep(0.3)  # three TTLs; nothing else calls into the core in this window
-        assert client.sessions[0].closed is True, "the reaper closed it, with no caller asking"
-        assert core.session_count() == 0
-    finally:
-        await core.aclose()

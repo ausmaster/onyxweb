@@ -1,0 +1,15 @@
+{
+ "count": 1,
+ "got": [
+  "ok",
+  "refused_session: 1 sessions are open, the most this server keeps (ONYXWEB_SERVER_MAX_SESSIONS). Close one, or wait 120000 ms for an idle one to expire."
+ ],
+ "tabs": [
+  {
+   "closed": false,
+   "served": [
+    "https://example.com/a"
+   ]
+  }
+ ]
+}

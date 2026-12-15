@@ -1,0 +1,16 @@
+{
+ "code": 0,
+ "files": {
+  "shot.png": {
+   "image": "png",
+   "size": [
+    1200,
+    800
+   ]
+  }
+ },
+ "headers": {},
+ "installs": [],
+ "stderr": "",
+ "stdout": ""
+}

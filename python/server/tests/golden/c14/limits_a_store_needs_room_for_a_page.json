@@ -1,0 +1,3 @@
+{
+ "refused": "ONYXWEB_SERVER_MAX_PAGES must be at least 1, got 0; set it to how many the server should allow."
+}

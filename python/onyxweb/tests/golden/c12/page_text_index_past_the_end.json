@@ -1,0 +1,20 @@
+{
+ "code": 1,
+ "files": {},
+ "headers": {},
+ "installs": [],
+ "stderr": {
+  "commands": [
+   "page"
+  ],
+  "errors": [
+   "python -m onyxweb page: error: scripts has 4 records; index 99 is out of range"
+  ],
+  "options": [
+   "-h",
+   "-m"
+  ],
+  "program": "usage: python -m onyxweb page"
+ },
+ "stdout": ""
+}

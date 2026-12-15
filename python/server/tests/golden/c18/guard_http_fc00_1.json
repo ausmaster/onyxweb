@@ -1,0 +1,4 @@
+{
+ "message": "'http://[fc00::1]/' points at a private or internal address (fc00::1); only public addresses are fetched.",
+ "refused": "refused_url"
+}

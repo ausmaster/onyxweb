@@ -1,0 +1,8 @@
+{
+ "code": 0,
+ "files": {},
+ "headers": {},
+ "installs": [],
+ "stderr": "",
+ "stdout": "bucket    where          n      size\n──────────────────────────────────────\nscripts   inline         2     254 B\n          external       2         —\nstyles    inline         2      67 B\n          external       2         —\niframes   inline         1      18 B\n          external       1         —\n          blank          2         —\ncomments                 3      33 B\nforms                    1         —\nmeta                     4         —\njson_ld                  1      45 B\nlinks                    2         —\nimages                   1         —\ntext                           192 B\n──────────────────────────────────────\ntotal                         1.7 KB\n"
+}

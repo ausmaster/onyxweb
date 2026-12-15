@@ -1,0 +1,27 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {}
+   ],
+   "engine": "full",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": {
+    "error": {
+     "kind": "too_large",
+     "message": "the answer is 130 bytes, over the 10 limit; select fewer views, or raise ONYXWEB_SERVER_MAX_PAGE_BYTES.",
+     "url": "http://93.184.216.34/ok"
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 413,
+   "type": "application/json"
+  }
+ ],
+ "then": 413
+}

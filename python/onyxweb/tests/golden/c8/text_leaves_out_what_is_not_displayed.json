@@ -1,0 +1,190 @@
+{
+ "buckets": {
+  "comments": "Comments · empty",
+  "forms": "Forms · empty",
+  "iframes": "Iframes · empty",
+  "images": "Images · empty",
+  "json_ld": "JsonLd · empty",
+  "links": "Links · empty",
+  "meta": "Meta · empty",
+  "scripts": {
+   "records": [
+    {
+     "attrs": {},
+     "raw": null,
+     "text": "var config={token:'JS_NOISE'};",
+     "type": "",
+     "url": null,
+     "where": "inline"
+    },
+    {
+     "attrs": {},
+     "raw": null,
+     "text": "var x='EL_NOISE';",
+     "type": "",
+     "url": null,
+     "where": "inline"
+    },
+    {
+     "attrs": {},
+     "raw": null,
+     "text": "window.tracker='INLINE_JS_NOISE';",
+     "type": "",
+     "url": null,
+     "where": "inline"
+    }
+   ],
+   "reprs": [
+    "<Script inline 30B \"var config={token:'JS_NOISE'};\">",
+    "<Script inline 17B \"var x='EL_NOISE';\">",
+    "<Script inline 33B \"window.tracker='INLINE_JS_NOISE';\">"
+   ],
+   "table": [
+    "Scripts · 3 (3 inline, 0 external)",
+    "  #  where        size  preview",
+    "  0  inline       30 B  var config={token:'JS_NOISE'};",
+    "  1  inline       17 B  var x='EL_NOISE';",
+    "  2  inline       33 B  window.tracker='INLINE_JS_NOISE';"
+   ]
+  },
+  "styles": {
+   "records": [
+    {
+     "media": null,
+     "raw": null,
+     "text": ".hidden{display:none}/*CSS_NOISE*/",
+     "url": null,
+     "where": "inline"
+    },
+    {
+     "media": null,
+     "raw": null,
+     "text": "p{color:#333}/*INLINE_CSS_NOISE*/",
+     "url": null,
+     "where": "inline"
+    }
+   ],
+   "reprs": [
+    "<Style inline 34B '.hidden{display:none}/*CSS_NOISE*/'>",
+    "<Style inline 33B 'p{color:#333}/*INLINE_CSS_NOISE*/'>"
+   ],
+   "table": [
+    "Styles · 2 (2 inline, 0 external)",
+    "  #  where        size  preview",
+    "  0  inline       34 B  .hidden{display:none}/*CSS_NOISE*/",
+    "  1  inline       33 B  p{color:#333}/*INLINE_CSS_NOISE*/"
+   ]
+  }
+ },
+ "characters": 420,
+ "fetched": "Loaded · empty",
+ "fields": {
+  "comments": [
+   "text"
+  ],
+  "forms": [
+   "url",
+   "raw",
+   "method",
+   "inputs"
+  ],
+  "iframes": [
+   "where",
+   "srcdoc",
+   "url",
+   "raw"
+  ],
+  "images": [
+   "url",
+   "raw",
+   "alt"
+  ],
+  "json_ld": [
+   "data"
+  ],
+  "links": [
+   "url",
+   "raw",
+   "text"
+  ],
+  "meta": [
+   "name",
+   "content"
+  ],
+  "scripts": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "type",
+   "attrs"
+  ],
+  "styles": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "media"
+  ]
+ },
+ "finds": {},
+ "main_text": "Visible Heading\nBody sentence.\nKept",
+ "overview": [
+  "bucket    where          n      size",
+  "──────────────────────────────────────",
+  "scripts   inline         3      80 B",
+  "          external       0         —",
+  "styles    inline         2      67 B",
+  "          external       0         —",
+  "iframes   inline         0       0 B",
+  "          external       0         —",
+  "          blank          0         —",
+  "comments                 0       0 B",
+  "forms                    0         —",
+  "meta                     0         —",
+  "json_ld                  0       0 B",
+  "links                    0         —",
+  "images                   0         —",
+  "text                            35 B",
+  "──────────────────────────────────────",
+  "total                          420 B"
+ ],
+ "published": "None",
+ "repr": "<RenderResult 420 B · 3 scripts · 2 styles · 0 forms · 0 links · 35 B text · 'data:text/html;base64,PGh0bWw+PGhlYWQ+PHN0eWxlPi5oaWRkZW57Z…'>",
+ "searches": [],
+ "selectors": {
+  "#wrap": [
+   {
+    "attrs": {
+     "id": "wrap"
+    },
+    "repr": "<Element tag=\"div\" text=\"Kept\">",
+    "text": "Kept"
+   }
+  ],
+  "body": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"body\" text=\"Visible Heading\\nBody sentence.\\nKept\">",
+    "text": "Visible Heading\nBody sentence.\nKept"
+   }
+  ]
+ },
+ "sides": {
+  "content.scripts": [
+   "Scripts · 3 inline",
+   "  #     size  preview",
+   "  0     30 B  var config={token:'JS_NOISE'};",
+   "  1     17 B  var x='EL_NOISE';",
+   "  2     33 B  window.tracker='INLINE_JS_NOISE';"
+  ],
+  "content.styles": [
+   "Styles · 2 inline",
+   "  #     size  preview",
+   "  0     34 B  .hidden{display:none}/*CSS_NOISE*/",
+   "  1     33 B  p{color:#333}/*INLINE_CSS_NOISE*/"
+  ]
+ },
+ "text": "Visible Heading\nBody sentence.\nKept",
+ "title": null
+}

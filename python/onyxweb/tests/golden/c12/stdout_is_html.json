@@ -1,0 +1,8 @@
+{
+ "code": 0,
+ "files": {},
+ "headers": {},
+ "installs": [],
+ "stderr": "",
+ "stdout": "<html><head><meta charset=\"utf-8\"><title>CLI Page</title></head><body><p>CLI_PAGE</p><script>document.body.append('JS_' + 'RAN')</script>JS_RAN</body></html>\n"
+}

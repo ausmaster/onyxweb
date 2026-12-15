@@ -1,0 +1,27 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {}
+   ],
+   "engine": "full",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": {
+    "error": {
+     "kind": "io",
+     "message": "boom",
+     "url": "http://93.184.216.34/ok"
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 502,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

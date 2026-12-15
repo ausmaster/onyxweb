@@ -1,0 +1,147 @@
+{
+ "buckets": {
+  "comments": "Comments · empty",
+  "forms": "Forms · empty",
+  "iframes": "Iframes · empty",
+  "images": "Images · empty",
+  "json_ld": "JsonLd · empty",
+  "links": "Links · empty",
+  "meta": "Meta · empty",
+  "scripts": {
+   "records": [
+    {
+     "attrs": {},
+     "raw": null,
+     "text": "var pad='xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx… [200011 characters, sha256 9994c963a8c9eee1]",
+     "type": "",
+     "url": null,
+     "where": "inline"
+    }
+   ],
+   "reprs": [
+    "<Script inline 200011B \"var pad='xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\">"
+   ],
+   "table": [
+    "Scripts · 1 (1 inline, 0 external)",
+    "  #  where        size  preview",
+    "  0  inline     200 KB  var pad='xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+   ]
+  },
+  "styles": "Styles · empty"
+ },
+ "characters": 200067,
+ "fetched": "Loaded · empty",
+ "fields": {
+  "comments": [
+   "text"
+  ],
+  "forms": [
+   "url",
+   "raw",
+   "method",
+   "inputs"
+  ],
+  "iframes": [
+   "where",
+   "srcdoc",
+   "url",
+   "raw"
+  ],
+  "images": [
+   "url",
+   "raw",
+   "alt"
+  ],
+  "json_ld": [
+   "data"
+  ],
+  "links": [
+   "url",
+   "raw",
+   "text"
+  ],
+  "meta": [
+   "name",
+   "content"
+  ],
+  "scripts": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "type",
+   "attrs"
+  ],
+  "styles": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "media"
+  ]
+ },
+ "finds": {},
+ "main_text": "",
+ "overview": [
+  "bucket    where          n      size",
+  "──────────────────────────────────────",
+  "scripts   inline         1    200 KB",
+  "          external       0         —",
+  "styles    inline         0       0 B",
+  "          external       0         —",
+  "iframes   inline         0       0 B",
+  "          external       0         —",
+  "          blank          0         —",
+  "comments                 0       0 B",
+  "forms                    0         —",
+  "meta                     0         —",
+  "json_ld                  0       0 B",
+  "links                    0         —",
+  "images                   0         —",
+  "text                             0 B",
+  "──────────────────────────────────────",
+  "total                         200 KB"
+ ],
+ "published": "None",
+ "repr": "<RenderResult 200 KB · 1 script · 0 styles · 0 forms · 0 links · 0 B text · '{base}/page.html'>",
+ "searches": [
+  {
+   "across_the_page": [
+    "scripts"
+   ],
+   "matches": [
+    [
+     0,
+     "text",
+     9,
+     200009,
+     "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx… [200000 characters, sha256 91e3faafd322bcdf]",
+     [],
+     "<Match #0 text 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'>"
+    ]
+   ],
+   "search": [
+    "scripts",
+    "x+",
+    {
+     "regex": true
+    }
+   ],
+   "table": [
+    "Scripts · 1 of 1 matching /x+/",
+    "  #  where        size  preview",
+    "  0  inline     200 KB  var pad='xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+   ]
+  }
+ ],
+ "selectors": {},
+ "sides": {
+  "content.scripts": [
+   "Scripts · 1 inline",
+   "  #     size  preview",
+   "  0   200 KB  var pad='xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+  ]
+ },
+ "text": "",
+ "title": null
+}

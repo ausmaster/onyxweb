@@ -1,0 +1,20 @@
+[
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body><div id=\"t\" data-mark=\"AWAITED\">before</div></body></html>",
+  "post_load_results": [
+   null
+  ],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

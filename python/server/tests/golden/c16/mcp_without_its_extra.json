@@ -1,0 +1,7 @@
+{
+ "code": 1,
+ "raised": [],
+ "started": [],
+ "stderr": "onyxweb-server: onyxweb_server.mcp needs the mcp package; install it with pip install \"onyxweb-server[mcp]\".",
+ "stdout": ""
+}

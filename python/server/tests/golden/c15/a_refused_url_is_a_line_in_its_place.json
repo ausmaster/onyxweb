@@ -1,0 +1,75 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {},
+    {}
+   ],
+   "engine": "full",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": [
+    {
+     "snapshot": {
+      "final_url": "http://93.184.216.34/one",
+      "keys": [
+       "anti_bot",
+       "console_messages",
+       "elapsed_s",
+       "errors",
+       "final_url",
+       "headers",
+       "html",
+       "metadata",
+       "onyxweb_snapshot",
+       "post_load_results",
+       "status_code"
+      ],
+      "onyxweb_snapshot": 1,
+      "status_code": 0,
+      "url": null
+     },
+     "url": "http://93.184.216.34/one"
+    },
+    {
+     "error": {
+      "kind": "refused_url",
+      "message": "'http://127.0.0.1/' points at a private or internal address (127.0.0.1); only public addresses are fetched.",
+      "url": "http://127.0.0.1/"
+     },
+     "url": "http://127.0.0.1/"
+    },
+    {
+     "snapshot": {
+      "final_url": "http://93.184.216.34/two",
+      "keys": [
+       "anti_bot",
+       "console_messages",
+       "elapsed_s",
+       "errors",
+       "final_url",
+       "headers",
+       "html",
+       "metadata",
+       "onyxweb_snapshot",
+       "post_load_results",
+       "status_code"
+      ],
+      "onyxweb_snapshot": 1,
+      "status_code": 0,
+      "url": null
+     },
+     "url": "http://93.184.216.34/two"
+    }
+   ],
+   "challenge": null,
+   "encoding": "zstd",
+   "status": 200,
+   "type": "application/x-ndjson"
+  }
+ ],
+ "then": 200
+}

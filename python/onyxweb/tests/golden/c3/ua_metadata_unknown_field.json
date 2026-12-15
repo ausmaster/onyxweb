@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for UserAgentMetadata\nnonsense\n  Extra inputs are not permitted [type=extra_forbidden, input_value='x', input_type=str]",
+ "raised": "ValidationError"
+}

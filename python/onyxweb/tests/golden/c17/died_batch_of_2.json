@@ -1,0 +1,29 @@
+{
+ "alive": false,
+ "closed": false,
+ "fetched": [
+  [
+   "http://example.test/page",
+   {}
+  ],
+  [
+   "http://example.test/page2",
+   {}
+  ]
+ ],
+ "outcome": [
+  {
+   "kind": "chrome_exited",
+   "message": "Chrome exited (fake); every later call on this client fails, create a new Client (or AsyncClient) to continue",
+   "raised": "ChromeExitedError",
+   "url": "http://example.test/page"
+  },
+  {
+   "kind": "chrome_exited",
+   "message": "Chrome exited (fake); every later call on this client fails, create a new Client (or AsyncClient) to continue",
+   "raised": "ChromeExitedError",
+   "url": "http://example.test/page2"
+  }
+ ],
+ "sessions": []
+}

@@ -1,0 +1,45 @@
+{
+ "code": 1,
+ "files": {},
+ "headers": {},
+ "installs": [],
+ "stderr": {
+  "commands": [
+   "does"
+  ],
+  "errors": [
+   "python -m onyxweb: error: extra_headers: cannot set 'Cookie' — Cookie cannot be set via extra_headers — chromium silently drops it. onyxweb does not yet expose a cookie-setting API."
+  ],
+  "options": [
+   "--chrome",
+   "--engine",
+   "--force",
+   "--format",
+   "--full-page",
+   "--header",
+   "--headers-file",
+   "--height",
+   "--ignore-certs",
+   "--install",
+   "--json",
+   "--locale",
+   "--meta",
+   "--no-js",
+   "--output",
+   "--preset",
+   "--proxy",
+   "--quality",
+   "--screenshot",
+   "--screenshot-only",
+   "--timeout-ms",
+   "--timezone",
+   "--user-agent",
+   "--version",
+   "--width",
+   "-h",
+   "-m"
+  ],
+  "program": "usage: python -m onyxweb"
+ },
+ "stdout": ""
+}

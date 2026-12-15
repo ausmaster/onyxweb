@@ -1,0 +1,143 @@
+{
+ "buckets": {
+  "comments": "Comments · empty",
+  "forms": {
+   "records": [
+    {
+     "inputs": [
+      {
+       "name": "q",
+       "type": "",
+       "value": ""
+      }
+     ],
+     "method": "get",
+     "raw": "",
+     "url": "{base}/page.html"
+    }
+   ],
+   "reprs": [
+    "<Form get '{base}/page.html' 1 field>"
+   ],
+   "table": [
+    "Forms · 1",
+    "  #  preview",
+    "  0  get · 1 field · {base}/page.html"
+   ]
+  },
+  "iframes": "Iframes · empty",
+  "images": "Images · empty",
+  "json_ld": "JsonLd · empty",
+  "links": {
+   "records": [
+    {
+     "raw": "/a",
+     "text": "NAV_HOME",
+     "url": "{base}/a"
+    }
+   ],
+   "reprs": [
+    "<Link '{base}/a' 'NAV_HOME'>"
+   ],
+   "table": [
+    "Links · 1",
+    "  #  preview",
+    "  0  {base}/a"
+   ]
+  },
+  "meta": "Meta · empty",
+  "scripts": "Scripts · empty",
+  "styles": "Styles · empty"
+ },
+ "characters": 328,
+ "fetched": "Loaded · empty",
+ "fields": {
+  "comments": [
+   "text"
+  ],
+  "forms": [
+   "url",
+   "raw",
+   "method",
+   "inputs"
+  ],
+  "iframes": [
+   "where",
+   "srcdoc",
+   "url",
+   "raw"
+  ],
+  "images": [
+   "url",
+   "raw",
+   "alt"
+  ],
+  "json_ld": [
+   "data"
+  ],
+  "links": [
+   "url",
+   "raw",
+   "text"
+  ],
+  "meta": [
+   "name",
+   "content"
+  ],
+  "scripts": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "type",
+   "attrs"
+  ],
+  "styles": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "media"
+  ]
+ },
+ "finds": {},
+ "main_text": "Real Heading\nREAL_SENTENCE_ONE\nREAL_SENTENCE_TWO",
+ "overview": [
+  "bucket    where          n      size",
+  "──────────────────────────────────────",
+  "scripts   inline         0       0 B",
+  "          external       0         —",
+  "styles    inline         0       0 B",
+  "          external       0         —",
+  "iframes   inline         0       0 B",
+  "          external       0         —",
+  "          blank          0         —",
+  "comments                 0       0 B",
+  "forms                    1         —",
+  "meta                     0         —",
+  "json_ld                  0       0 B",
+  "links                    1         —",
+  "images                   0         —",
+  "text                           106 B",
+  "──────────────────────────────────────",
+  "total                          328 B"
+ ],
+ "published": "None",
+ "repr": "<RenderResult 328 B · 0 scripts · 0 styles · 1 form · 1 link · 106 B text · '{base}/page.html'>",
+ "searches": [],
+ "selectors": {},
+ "sides": {
+  "content.forms": [
+   "Forms · 1",
+   "  #  preview",
+   "  0  get · 1 field · {base}/page.html"
+  ],
+  "resources.links": [
+   "Links · 1",
+   "  #  preview",
+   "  0  {base}/a"
+  ]
+ },
+ "text": "NAV_HOME\nHEADER_TEXT\nReal Heading\nREAL_SENTENCE_ONE\nREAL_SENTENCE_TWO\nASIDE_TEXT\nSEARCH_BUTTON\nFOOTER_TEXT",
+ "title": "Furniture"
+}

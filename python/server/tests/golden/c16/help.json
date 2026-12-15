@@ -1,0 +1,15 @@
+{
+ "code": 0,
+ "raised": [],
+ "started": [],
+ "stderr": "",
+ "stdout": {
+  "commands": [],
+  "errors": [],
+  "options": [
+   "--help"
+  ],
+  "program": "usage: onyxweb-server",
+  "variables": []
+ }
+}

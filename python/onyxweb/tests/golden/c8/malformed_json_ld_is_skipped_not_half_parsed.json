@@ -1,0 +1,115 @@
+{
+ "buckets": {
+  "comments": "Comments · empty",
+  "forms": "Forms · empty",
+  "iframes": "Iframes · empty",
+  "images": "Images · empty",
+  "json_ld": {
+   "records": [
+    {
+     "data": {
+      "ok": 1
+     }
+    }
+   ],
+   "reprs": [
+    "<JsonLd \"{'ok': 1}\">"
+   ],
+   "table": [
+    "JsonLd · 1",
+    "  #  preview",
+    "  0  {\"ok\":1}"
+   ]
+  },
+  "links": "Links · empty",
+  "meta": "Meta · empty",
+  "scripts": "Scripts · empty",
+  "styles": "Styles · empty"
+ },
+ "characters": 140,
+ "fetched": "Loaded · empty",
+ "fields": {
+  "comments": [
+   "text"
+  ],
+  "forms": [
+   "url",
+   "raw",
+   "method",
+   "inputs"
+  ],
+  "iframes": [
+   "where",
+   "srcdoc",
+   "url",
+   "raw"
+  ],
+  "images": [
+   "url",
+   "raw",
+   "alt"
+  ],
+  "json_ld": [
+   "data"
+  ],
+  "links": [
+   "url",
+   "raw",
+   "text"
+  ],
+  "meta": [
+   "name",
+   "content"
+  ],
+  "scripts": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "type",
+   "attrs"
+  ],
+  "styles": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "media"
+  ]
+ },
+ "finds": {},
+ "main_text": "",
+ "overview": [
+  "bucket    where          n      size",
+  "──────────────────────────────────────",
+  "scripts   inline         0       0 B",
+  "          external       0         —",
+  "styles    inline         0       0 B",
+  "          external       0         —",
+  "iframes   inline         0       0 B",
+  "          external       0         —",
+  "          blank          0         —",
+  "comments                 0       0 B",
+  "forms                    0         —",
+  "meta                     0         —",
+  "json_ld                  1       8 B",
+  "links                    0         —",
+  "images                   0         —",
+  "text                             0 B",
+  "──────────────────────────────────────",
+  "total                          140 B"
+ ],
+ "published": "None",
+ "repr": "<RenderResult 140 B · 0 scripts · 0 styles · 0 forms · 0 links · 0 B text · '{base}/page.html'>",
+ "searches": [],
+ "selectors": {},
+ "sides": {
+  "content.json_ld": [
+   "JsonLd · 1",
+   "  #  preview",
+   "  0  {\"ok\":1}"
+  ]
+ },
+ "text": "",
+ "title": null
+}

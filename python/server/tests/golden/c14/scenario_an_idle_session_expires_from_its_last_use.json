@@ -1,0 +1,18 @@
+{
+ "tabs": [
+  {
+   "closed": true,
+   "served": [
+    "https://example.com/a",
+    "https://example.com/b",
+    "https://example.com/c"
+   ]
+  },
+  {
+   "closed": true,
+   "served": [
+    "https://example.com/d"
+   ]
+  }
+ ]
+}
