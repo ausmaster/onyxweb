@@ -45,6 +45,7 @@ from threading import Thread, get_ident
 from time import monotonic
 from tracemalloc import get_traced_memory, start, stop
 from typing import Any, Final, Literal, ParamSpec, Self
+from urllib.parse import urlsplit
 
 import pytest
 from conftest import check_stored
@@ -516,10 +517,10 @@ class Upstream:
         """A loopback origin of `kind` ("http", "echo"), or a closed port ("down")."""
         origin = cls(echo=kind == "echo", delay=delay)
         if kind == "down":
-            with socket.socket() as sock:
+            with socket.socket() as sock:  # bound for as long as it is used: never taken
                 sock.bind(("127.0.0.1", 0))
                 origin.port = sock.getsockname()[1]
-            yield origin
+                yield origin
             return
         server = await start_server(origin._handle, "127.0.0.1", 0)
         origin.port = server.sockets[0].getsockname()[1]
@@ -1846,7 +1847,12 @@ ATTACKS: dict[str, Attack] = {
 @pytest.mark.parametrize("op", ["fetch", "batch", "fetch_all"])
 @pytest.mark.parametrize("name", list(ATTACKS))
 async def test_browser_attacks(
-    httpserver: HTTPServer, secret: HTTPServer, datagrams: Datagrams, name: str, op: str
+    httpserver: HTTPServer,
+    secret: HTTPServer,
+    datagrams: Datagrams,
+    refused_url: str,
+    name: str,
+    op: str,
 ) -> None:
     """A page through each op never reaches the internal host, and ends as its row says."""
     row = ATTACKS[name]
@@ -1862,7 +1868,7 @@ async def test_browser_attacks(
     httpserver.expect_request("/go_tls").respond_with_data(
         "", status=302, headers={"Location": f"https://127.0.0.2:{secret.port}/secret"}
     )
-    start = _start_url(row, origin, secret.port, httpserver.port)
+    start = _start_url(row, origin, secret.port, httpserver.port, refused_url)
     # The test origin (127.0.0.1) and public addresses are reachable; the guard is off because the
     # test server is loopback, so the proxy is what stands between the browser and the secret.
     proxy = EgressProxy(is_allowed=_ALLOW["reachable"])
@@ -1905,11 +1911,18 @@ async def test_browser_attacks(
         assert proxy.refusals == 0
 
 
-def _start_url(row: Attack, origin: str, secret_port: int, public_port: int) -> str:
+def _port(url: str) -> int:
+    """Give the port a URL names, such as the closed one `refused_url` holds bound."""
+    port = urlsplit(url).port
+    assert port is not None, url
+    return port
+
+
+def _start_url(
+    row: Attack, origin: str, secret_port: int, public_port: int, refused_url: str
+) -> str:
     """Give the URL a row's fetch starts at, its placeholders filled in."""
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        closed = sock.getsockname()[1]
+    closed = _port(refused_url)
     start = (
         row.start.replace("{secret}", origin)
         .replace("{secret_port}", str(secret_port))
@@ -1926,6 +1939,7 @@ def _start_url(row: Attack, origin: str, secret_port: int, public_port: int) -> 
 @limited_to(BROWSER_S)
 async def test_full_fetch(
     httpserver: HTTPServer,
+    refused_url: str,
     caplog: pytest.LogCaptureFixture,
     scheme: Literal["http", "https"],
     op: Literal["fetch", "batch", "fetch_all"],
@@ -1941,9 +1955,7 @@ async def test_full_fetch(
     httpserver.expect_request("/page").respond_with_data(
         "<html><body>PUBLIC_OK</body></html>", content_type="text/html"
     )
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        closed = sock.getsockname()[1]
+    closed = _port(refused_url)
     url = f"https://127.0.0.1:{closed}/" if scheme == "https" else httpserver.url_for("/page")
     url = url.replace("localhost", "127.0.0.1")  # `localhost` is also ::1, which the rule refuses
     async with Upstream.serving("echo") as origin:
@@ -2010,7 +2022,10 @@ _FLOOD = (
 @pytest.mark.parametrize("scheme", ["http", "https"])
 @limited_to(BROWSER_S)
 async def test_flood(
-    httpserver: HTTPServer, monkeypatch: pytest.MonkeyPatch, scheme: Literal["http", "https"]
+    httpserver: HTTPServer,
+    monkeypatch: pytest.MonkeyPatch,
+    refused_url: str,
+    scheme: Literal["http", "https"],
 ) -> None:
     """A page that floods the proxy with refusals cannot push out another fetch's verdict.
 
@@ -2025,9 +2040,7 @@ async def test_flood(
     httpserver.expect_request("/flood").respond_with_data(
         _FLOOD.replace("{count}", str(4 * memory)), content_type="text/html"
     )
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        closed = sock.getsockname()[1]
+    closed = _port(refused_url)
     # By IP: `localhost` also resolves to ::1, which the test's allow rule refuses.
     first = (
         f"https://127.0.0.1:{closed}/"
@@ -2137,7 +2150,9 @@ class Pressure:
 @pytest.mark.parametrize("op", ["fetch", "batch"])
 @pytest.mark.parametrize("name", list(NAMINGS))
 @limited_to(BROWSER_S)
-async def test_naming(httpserver: HTTPServer, name: str, op: Literal["fetch", "batch"]) -> None:
+async def test_naming(
+    httpserver: HTTPServer, refused_url: str, name: str, op: Literal["fetch", "batch"]
+) -> None:
     """The proxy's 2 names go to the fetch the proxy stopped, and to no other.
 
     ``ATTACKS`` is what a page may reach, and this is what a failure is called. A real Chrome
@@ -2153,9 +2168,7 @@ async def test_naming(httpserver: HTTPServer, name: str, op: Literal["fetch", "b
         headers={"X-Onyxweb-Egress": row.marked} if row.marked else {},
         content_type="text/html",
     )
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        closed = sock.getsockname()[1]
+    closed = _port(refused_url)
     onward = (row.hop or "http") + f"://127.0.0.1:{closed}/onward"
     httpserver.expect_request("/go").respond_with_data("", status=302, headers={"Location": onward})
     # The port of the fetch's own first connection. The URL is by IP: `localhost` also resolves
