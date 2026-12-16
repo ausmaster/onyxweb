@@ -454,12 +454,14 @@ def check_url(url: str) -> None:
         one. `egress.EgressProxy` closes both, by checking every address the browser reaches.
     """
     parts = urlsplit(url)
+    # A refusal goes back to the caller, through HTTP or MCP: it names the URL without user:pass@.
+    shown = url.replace(parts.netloc, parts.netloc.rpartition("@")[2], 1)
     if parts.scheme not in ("http", "https"):
-        raise RefusedUrl(f"{url!r}: only http and https URLs are fetched; pass a public URL.")
+        raise RefusedUrl(f"{shown!r}: only http and https URLs are fetched; pass a public URL.")
     if not parts.hostname:
-        raise RefusedUrl(f"{url!r} has no host; pass a full URL such as https://example.com/.")
+        raise RefusedUrl(f"{shown!r} has no host; pass a full URL such as https://example.com/.")
     if parts.username is not None or parts.password is not None:
-        raise RefusedUrl(f"{url!r} carries credentials; remove user:pass@ from the URL.")
+        raise RefusedUrl(f"{shown!r} carries credentials; remove user:pass@ from the URL.")
     try:
         addresses = resolve_host(parts.hostname)
     except OSError as oe:
