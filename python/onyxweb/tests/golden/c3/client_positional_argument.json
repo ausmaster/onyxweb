@@ -1,0 +1,4 @@
+{
+ "message": "Client() takes only keyword args. Pass config=ClientConfig(...) or flat kwargs like Client(viewport=(w,h), concurrency=N, ...).",
+ "raised": "TypeError"
+}

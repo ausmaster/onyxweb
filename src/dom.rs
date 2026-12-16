@@ -8,13 +8,15 @@
 //! core is `Send + Sync` — results cross Python threads, since one Client serves
 //! many — so the lazy parse sits behind a mutex rather than a `RefCell`.
 //!
-//! Element is a **by-value snapshot** — no back-reference to the source DOM.
-//! This sidesteps lifetime nightmares (scraper's ElementRef borrows from Html)
-//! and keeps Python code safe: Elements can outlive their Dom freely.
+//! Element is a **snapshot with a place**. Its tag, text, markup and attributes are copied out
+//! when a query finds it. It also keeps the shared core and its node's id. A query scoped to it
+//! selects among its descendants in that one parse, so it sees the page as the parser built it.
+//! It holds no borrow (scraper's ElementRef borrows from Html), so it can outlive its Dom.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use ego_tree::NodeId;
 use parking_lot::Mutex;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyTuple};
@@ -161,13 +163,19 @@ impl Dom {
     /// Run a CSS selector; return list of matching Elements.
     fn query(&self, selector: &str) -> PyResult<Vec<Element>> {
         let sel = parse_selector(selector)?;
-        Ok(self.with_parsed(|h| h.select(&sel).map(Element::from_ref).collect()))
+        Ok(self.with_parsed(|h| {
+            let found = h.select(&sel);
+            found.map(|e| Element::from_ref(&self.core, e)).collect()
+        }))
     }
 
     /// First match, or None.
     fn query_one(&self, selector: &str) -> PyResult<Option<Element>> {
         let sel = parse_selector(selector)?;
-        Ok(self.with_parsed(|h| h.select(&sel).next().map(Element::from_ref)))
+        Ok(self.with_parsed(|h| {
+            let first = h.select(&sel).next();
+            first.map(|e| Element::from_ref(&self.core, e))
+        }))
     }
 
     /// Count of matches.
@@ -1172,7 +1180,7 @@ fn json_to_py(py: Python<'_>, v: &Value) -> PyResult<Py<PyAny>> {
 }
 
 // ----------------------------------------------------------------------------
-// Element pyclass (by-value snapshot)
+// Element pyclass (a snapshot that keeps its place in the parse)
 // ----------------------------------------------------------------------------
 
 #[pyclass]
@@ -1186,14 +1194,16 @@ pub struct Element {
     pub html: String,
     #[pyo3(get)]
     pub inner_html: String,
-    /// This element's own attributes, snapshotted at parse time (name, value) —
-    /// a re-parse can't recover them for `<html>`/`<body>` (html5ever merges a
-    /// literal wrapper tag onto its own implicit context instead of keeping it).
+    /// This element's own attributes (name, value), copied when the query found it.
     attrs: Vec<(String, String)>,
+    /// The parse this element came from, kept so a scoped query reads that same tree.
+    core: Arc<DomCore>,
+    /// This element's node in that parse.
+    node: NodeId,
 }
 
 impl Element {
-    fn from_ref(e: ElementRef<'_>) -> Self {
+    fn from_ref(core: &Arc<DomCore>, e: ElementRef<'_>) -> Self {
         let val = e.value();
         let tag = val.name().to_string();
         let outer = e.html();
@@ -1209,6 +1219,8 @@ impl Element {
             html: outer,
             inner_html: inner,
             attrs,
+            core: Arc::clone(core),
+            node: e.id(),
         }
     }
 }
@@ -1231,17 +1243,28 @@ impl Element {
             .map(|(_, v)| v.clone())
     }
 
-    /// Nested query: parse this element's inner HTML (excludes self) as a fragment.
+    /// Every descendant matching the selector, in document order. Never this element itself.
+    ///
+    /// The selection runs in the page's own parse. Markup parsed again away from its parent
+    /// comes out different: a `<tr>` outside its table is dropped, and so is a `<body>` outside
+    /// its `<html>`.
     fn query(&self, selector: &str) -> PyResult<Vec<Element>> {
         let sel = parse_selector(selector)?;
-        let fragment = Html::parse_fragment(&self.inner_html);
-        Ok(fragment.select(&sel).map(Element::from_ref).collect())
+        Ok(self.core.with_parsed(|p| {
+            let scope = p.html.tree.get(self.node).and_then(ElementRef::wrap);
+            let found = scope.into_iter().flat_map(|scope| scope.select(&sel));
+            found.map(|e| Element::from_ref(&self.core, e)).collect()
+        }))
     }
 
+    /// The first descendant matching the selector, or None.
     fn query_one(&self, selector: &str) -> PyResult<Option<Element>> {
         let sel = parse_selector(selector)?;
-        let fragment = Html::parse_fragment(&self.inner_html);
-        Ok(fragment.select(&sel).next().map(Element::from_ref))
+        Ok(self.core.with_parsed(|p| {
+            let scope = p.html.tree.get(self.node).and_then(ElementRef::wrap);
+            let mut found = scope.into_iter().flat_map(|scope| scope.select(&sel));
+            found.next().map(|e| Element::from_ref(&self.core, e))
+        }))
     }
 
     #[pyo3(signature = (tag=None, *, class_=None, id=None, **attrs))]

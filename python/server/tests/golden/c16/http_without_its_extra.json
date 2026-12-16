@@ -1,0 +1,7 @@
+{
+ "code": 1,
+ "raised": [],
+ "started": [],
+ "stderr": "onyxweb-server: onyxweb_server.http needs fastapi and zstandard; install them with pip install \"onyxweb-server[http]\".",
+ "stdout": ""
+}

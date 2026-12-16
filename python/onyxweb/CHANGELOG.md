@@ -5,6 +5,30 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 
 ## [Unreleased]
 
+### Fixed
+- A query on an element (`query`, `query_one`, `find`, `find_all`) reads the page's own parse.
+  Before, it parsed the element's markup again, away from its parent. A table's rows and
+  cells, `<head>` and `<body>` were then not found from an element above them.
+- A query on an element no longer returns an `<html>` element that the page does not hold.
+- Console messages are listed in the order the page made them. An uncaught error thrown
+  after console calls was sometimes listed before them, because each message was timed when
+  onyxweb received it.
+- The shell stealth presets' plugins patch threw a `TypeError` on every page. So
+  `navigator.plugins` stayed empty, and each result listed the error in `errors`.
+- A post-load script that throws fails with what it threw, as the console shows it:
+  `post_load_scripts[0]: the script threw Error: …`, then its stack. Before, the message
+  dumped Chrome's whole record of the throw, with an id that changed on every run.
+- `onyxweb.testing.FakeSession` works in `async with`, as `AsyncSession` does. Before,
+  `async with fake.session()` raised a `TypeError`.
+
+### Changed
+- `ConsoleMessage.timestamp` is Chrome's own time for the call or the error. Before, it was
+  the time onyxweb received the message.
+- A selector given to an element's query is matched against the whole page, as a browser's
+  `querySelectorAll` does. `row.query("table td")` gives the row's cells; before, it gave
+  nothing. Only the element's descendants are returned, never the element itself.
+- An element keeps its page's parse in memory for as long as the element is held.
+
 ## [0.3.3] - 2026-12-13
 
 ### Changed

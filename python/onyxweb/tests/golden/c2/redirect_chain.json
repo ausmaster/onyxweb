@@ -1,0 +1,40 @@
+{
+ "cookies": {},
+ "headers": {
+  "Connection": "close",
+  "Content-Length": "30",
+  "Content-Type": "text/html; charset=utf-8",
+  "Server": "{werkzeug}"
+ },
+ "metadata": {
+  "body_hashes": {
+   "md5": "5dbcbf2a3eedf94d09399a10be3b60f5",
+   "mmh3": -1125630230,
+   "sha256": "77be35a5074ab94fb9a55463ebb9bc83ce78ae447fb234da7a664e96651d000d"
+  },
+  "cert_info": null,
+  "content_length": 43,
+  "final_url": "{base}/c",
+  "mime_type": "text/html",
+  "protocol": "http/1.1",
+  "redirect_chain": [
+   {
+    "remote_ip": "127.0.0.1",
+    "status": 302,
+    "url": "{base}/a"
+   },
+   {
+    "remote_ip": "127.0.0.1",
+    "status": 301,
+    "url": "{base}/b"
+   }
+  ],
+  "remote_ip": "127.0.0.1",
+  "request_method": "GET",
+  "request_url": "{base}/a",
+  "status_code": 200,
+  "status_text": "OK"
+ },
+ "set_cookie": [],
+ "text": "done"
+}

@@ -1,0 +1,29 @@
+{
+ "built": [
+  "full"
+ ],
+ "client_kwargs": null,
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {
+   "too_large": 1
+  },
+  "retries": 0
+ },
+ "log": [
+  "fetch 93.184.216.34/ engine=full failed too_large in {ms}"
+ ],
+ "outcome": {
+  "code": "too_large",
+  "kind": null,
+  "message": "the page is 1226 bytes, over the 1000 limit; fetch a smaller page, or raise ONYXWEB_SERVER_MAX_PAGE_BYTES.",
+  "raised": "TooLarge",
+  "url": null
+ },
+ "reached": [
+  [
+   "http://93.184.216.34/",
+   {}
+  ]
+ ]
+}

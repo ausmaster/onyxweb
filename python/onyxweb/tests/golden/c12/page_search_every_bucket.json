@@ -1,0 +1,8 @@
+{
+ "code": 0,
+ "files": {},
+ "headers": {},
+ "installs": [],
+ "stderr": "",
+ "stdout": "Scripts · 1 match in 1 of 1\n  #  where        size  match\n  0  inline       35 B  window.cfg={token:'INLINE_JS_ONE'};\n"
+}

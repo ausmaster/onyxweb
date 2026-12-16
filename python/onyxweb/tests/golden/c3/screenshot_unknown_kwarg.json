@@ -1,0 +1,4 @@
+{
+ "message": "unknown screenshot kwarg: 'nonsense'; use one of: extra_headers, format, full_page, quality, timeout_ms, viewport, wait_after_ms, wait_after_post_load_ms, wait_until",
+ "raised": "TypeError"
+}

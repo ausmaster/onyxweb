@@ -1,0 +1,11 @@
+{
+ "is": [
+  "OnyxwebError",
+  "RuntimeError"
+ ],
+ "kind": "redirect_loop",
+ "message": "{base}/loop redirected too many times; the origin's redirect loop never reached a page",
+ "status_code": null,
+ "type": "OnyxwebError",
+ "url": "{base}/loop"
+}

@@ -87,9 +87,7 @@ def _block(vendor: str | None) -> AntiBot:
 
 
 # Row -> (response served, verdict expected, premise the capture must meet or None).
-VERDICTS: dict[
-    str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool] | None]
-] = {
+VERDICTS: dict[str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool] | None]] = {
     # --- no signal ---------------------------------------------------------
     "clean": (Served("<html><body>hello world</body></html>"), None, None),
     "plain_403": (Served("<html><body>forbidden</body></html>", status=403), None, None),

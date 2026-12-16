@@ -1,0 +1,19 @@
+{
+ "browsers": [],
+ "responses": [
+  {
+   "body": {
+    "error": {
+     "kind": "invalid_request",
+     "message": "body.select: Input should be a valid list",
+     "url": null
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 422,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

@@ -1,0 +1,22 @@
+{
+ "built": [],
+ "client_kwargs": null,
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {
+   "refused_option": 1
+  },
+  "retries": 0
+ },
+ "log": [
+  "batch 1 urls engine=full failed refused_option in {ms}"
+ ],
+ "outcome": {
+  "code": "refused_option",
+  "kind": null,
+  "message": "timeout_ms must be between 100 and 60000, got 999999.",
+  "raised": "RefusedOption",
+  "url": null
+ },
+ "reached": []
+}

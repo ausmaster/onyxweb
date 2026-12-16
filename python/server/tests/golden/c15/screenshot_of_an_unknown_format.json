@@ -1,0 +1,19 @@
+{
+ "browsers": [],
+ "responses": [
+  {
+   "body": {
+    "error": {
+     "kind": "refused_option",
+     "message": "format must be 'png', 'jpeg' or 'webp', got 'gif'.",
+     "url": "http://93.184.216.34/ok"
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 400,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

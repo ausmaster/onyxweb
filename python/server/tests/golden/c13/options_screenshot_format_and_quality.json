@@ -1,0 +1,18 @@
+{
+ "asked": [
+  [
+   "https://site0.test/",
+   {
+    "format": "jpeg",
+    "quality": 40
+   }
+  ]
+ ],
+ "blocks": [
+  "text",
+  "image"
+ ],
+ "built": [
+  "full"
+ ]
+}

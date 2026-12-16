@@ -1,0 +1,39 @@
+{
+ "alive": true,
+ "closed": false,
+ "fetched": [
+  [
+   "http://example.test/page",
+   {}
+  ],
+  [
+   "http://example.test/page2",
+   {}
+  ],
+  [
+   "http://example.test/page3",
+   {}
+  ]
+ ],
+ "outcome": [
+  {
+   "final_url": "http://example.test/page",
+   "html": "<html><body>http://example.test/page</body></html>",
+   "served_as_given": false,
+   "status_code": 0
+  },
+  {
+   "final_url": "http://example.test/page2",
+   "html": "<html><body>http://example.test/page2</body></html>",
+   "served_as_given": false,
+   "status_code": 0
+  },
+  {
+   "final_url": "http://example.test/page3",
+   "html": "<html><body>http://example.test/page3</body></html>",
+   "served_as_given": false,
+   "status_code": 0
+  }
+ ],
+ "sessions": []
+}

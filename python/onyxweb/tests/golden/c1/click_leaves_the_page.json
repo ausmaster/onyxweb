@@ -1,0 +1,22 @@
+[
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/elsewhere",
+  "headers": {},
+  "html": "<html><head></head><body>ELSEWHERE</body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ],
+   [
+    "/elsewhere",
+    "{base}/"
+   ]
+  ],
+  "status_code": 200
+ }
+]

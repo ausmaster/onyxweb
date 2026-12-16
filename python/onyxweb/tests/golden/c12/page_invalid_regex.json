@@ -1,0 +1,21 @@
+{
+ "code": 1,
+ "files": {},
+ "headers": {},
+ "installs": [],
+ "stderr": {
+  "commands": [
+   "page"
+  ],
+  "errors": [
+   "python -m onyxweb page: error: invalid search pattern \"(?<=a)b\": regex parse error:",
+   "error: look-around, including look-ahead and look-behind, is not supported"
+  ],
+  "options": [
+   "-h",
+   "-m"
+  ],
+  "program": "usage: python -m onyxweb page"
+ },
+ "stdout": ""
+}

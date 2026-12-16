@@ -1,0 +1,25 @@
+{
+ "count": 1,
+ "got": [
+  "ChromeExitedError: chrome_exited https://example.com/b",
+  "ok"
+ ],
+ "retries": 0,
+ "sessions_after_the_loss": 0,
+ "tabs": [
+  [
+   {
+    "closed": true,
+    "served": []
+   }
+  ],
+  [
+   {
+    "closed": false,
+    "served": [
+     "https://example.com/c"
+    ]
+   }
+  ]
+ ]
+}

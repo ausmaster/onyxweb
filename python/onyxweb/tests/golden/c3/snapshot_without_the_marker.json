@@ -1,0 +1,4 @@
+{
+ "message": "{tmp}/bad.json is not an onyxweb snapshot; write one with RenderResult.save().",
+ "raised": "ValueError"
+}

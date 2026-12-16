@@ -1,0 +1,11 @@
+{
+ "is": [
+  "OnyxwebError",
+  "RuntimeError"
+ ],
+ "kind": "cdp",
+ "message": "CDP: action click(#nonexistent) failed: Error -32000: Could not find node with given id",
+ "status_code": null,
+ "type": "OnyxwebError",
+ "url": "{base}/ok"
+}

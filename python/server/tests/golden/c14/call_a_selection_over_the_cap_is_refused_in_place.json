@@ -1,0 +1,46 @@
+{
+ "built": [
+  "full"
+ ],
+ "client_kwargs": null,
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {
+   "too_large": 1
+  },
+  "retries": 0
+ },
+ "log": [
+  "batch 2 urls engine=full ok in {ms} 1/2 ok"
+ ],
+ "outcome": [
+  {
+   "final_url": "http://93.184.216.34/a",
+   "is": "selected",
+   "views": [
+    "onyxweb_page",
+    "final_url",
+    "status_code",
+    "anti_bot",
+    "text"
+   ]
+  },
+  {
+   "code": "too_large",
+   "kind": null,
+   "message": "the answer is 1108 bytes, over the 500 limit; select fewer views, or raise ONYXWEB_SERVER_MAX_PAGE_BYTES.",
+   "raised": "TooLarge",
+   "url": null
+  }
+ ],
+ "reached": [
+  [
+   "http://93.184.216.34/a",
+   {}
+  ],
+  [
+   "http://93.184.216.34/big",
+   {}
+  ]
+ ]
+}

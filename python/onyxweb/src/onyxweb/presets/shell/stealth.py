@@ -49,7 +49,7 @@ from typing import Any
 # Linux x86_64, Chrome 148 — matches the bundled chrome-headless-shell
 # (CHROME_VERSION in download.py) so JS-feature shape and the UA
 # string don't disagree. Bump this in lockstep when CHROME_VERSION moves;
-# `test_basic_ua_major_matches_chrome_version` guards the major.
+# C10 compares it with the browser the shell engine runs.
 BASIC_UA: str = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36"
@@ -151,7 +151,6 @@ _PATCH_PLUGINS = """\
     makePlugin('Microsoft Edge PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),
     makePlugin('WebKit built-in PDF', 'internal-pdf-viewer', 'Portable Document Format'),
   ];
-  Object.defineProperty(plugins, 'length', { get: () => 5 });
   Object.defineProperty(navigator, 'plugins', { get: () => plugins, configurable: true });
 })();
 """

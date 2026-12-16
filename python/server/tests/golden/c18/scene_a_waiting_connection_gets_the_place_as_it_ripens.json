@@ -1,0 +1,7 @@
+[
+ "held answered: HTTP/1.1 200 Connection Established",
+ "newcomer answered: HTTP/1.1 200 Connection Established",
+ "held rest: b''",
+ "newcomer echoes: b'ping'",
+ "held 1, waiting 0, evicted 1, turned away 0, refused 0, dialled 2, floor 2 s"
+]

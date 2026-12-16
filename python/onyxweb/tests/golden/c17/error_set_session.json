@@ -1,0 +1,22 @@
+{
+ "alive": true,
+ "closed": false,
+ "fetched": [
+  [
+   "http://example.test/page",
+   {
+    "wait_after_ms": 5
+   }
+  ]
+ ],
+ "outcome": {
+  "message": "boom",
+  "raised": "RuntimeError"
+ },
+ "sessions": [
+  {
+   "closed": true,
+   "fetched": []
+  }
+ ]
+}

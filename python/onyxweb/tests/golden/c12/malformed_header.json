@@ -1,0 +1,44 @@
+{
+ "code": 1,
+ "files": {},
+ "headers": {},
+ "installs": [],
+ "stderr": {
+  "commands": [],
+  "errors": [
+   "python -m onyxweb: error: argument --header/-H: --header must be KEY=VALUE or KEY:VALUE, got 'no-separator'"
+  ],
+  "options": [
+   "--chrome",
+   "--engine",
+   "--force",
+   "--format",
+   "--full-page",
+   "--header",
+   "--headers-file",
+   "--height",
+   "--ignore-certs",
+   "--install",
+   "--json",
+   "--locale",
+   "--meta",
+   "--no-js",
+   "--output",
+   "--preset",
+   "--proxy",
+   "--quality",
+   "--screenshot",
+   "--screenshot-only",
+   "--timeout-ms",
+   "--timezone",
+   "--user-agent",
+   "--version",
+   "--width",
+   "-H",
+   "-h",
+   "-m"
+  ],
+  "program": "usage: python -m onyxweb"
+ },
+ "stdout": ""
+}

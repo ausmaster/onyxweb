@@ -1,0 +1,4 @@
+{
+ "message": "'http://user@93.184.216.34/' carries credentials; remove user:pass@ from the URL.",
+ "refused": "refused_url"
+}

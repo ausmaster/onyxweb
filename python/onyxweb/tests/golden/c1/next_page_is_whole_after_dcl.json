@@ -1,0 +1,38 @@
+[
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body>page1<img src=\"/slow.png\"></body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ },
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/big",
+  "headers": {},
+  "html": "<html><head></head><body>xxxxxxxxxxxxxxx… [700039 characters, sha256 2601bbaaa9c75e87]",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ],
+   [
+    "/big",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

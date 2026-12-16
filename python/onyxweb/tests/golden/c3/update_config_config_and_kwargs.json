@@ -1,0 +1,4 @@
+{
+ "message": "pass either config= OR flat kwargs, not both",
+ "raised": "TypeError"
+}

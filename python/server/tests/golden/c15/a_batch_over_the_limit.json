@@ -1,0 +1,19 @@
+{
+ "browsers": [],
+ "responses": [
+  {
+   "body": {
+    "error": {
+     "kind": "refused_option",
+     "message": "urls holds 51; send at least 1 and at most 50 (ONYXWEB_SERVER_MAX_BATCH).",
+     "url": null
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 400,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

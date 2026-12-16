@@ -1,0 +1,39 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {},
+    {}
+   ],
+   "engine": "full",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": [
+    {
+     "error": {
+      "kind": "invalid_config",
+      "message": "boom",
+      "url": "http://93.184.216.34/ok"
+     },
+     "url": "http://93.184.216.34/one"
+    },
+    {
+     "error": {
+      "kind": "invalid_config",
+      "message": "boom",
+      "url": "http://93.184.216.34/ok"
+     },
+     "url": "http://93.184.216.34/two"
+    }
+   ],
+   "challenge": null,
+   "encoding": "zstd",
+   "status": 200,
+   "type": "application/x-ndjson"
+  }
+ ],
+ "then": 200
+}

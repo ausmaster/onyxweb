@@ -1,0 +1,36 @@
+{
+ "built": [
+  "full"
+ ],
+ "client_kwargs": {
+  "bypass_anti_bot": true,
+  "chrome_args": [
+   "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+  ],
+  "concurrency": 4,
+  "engine": "full",
+  "proxy": "http://127.0.0.1:{port}",
+  "proxy_bypass_list": "<-loopback>",
+  "queue_timeout_ms": 10000
+ },
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {},
+  "retries": 0
+ },
+ "log": [
+  "egress proxy listening on http://127.0.0.1:{port}",
+  "fetch 93.184.216.34/ engine=full ok in {ms} status=0"
+ ],
+ "outcome": {
+  "final_url": "http://93.184.216.34/",
+  "is": "page"
+ },
+ "reached": [
+  [
+   "http://93.184.216.34/",
+   {}
+  ]
+ ]
+}

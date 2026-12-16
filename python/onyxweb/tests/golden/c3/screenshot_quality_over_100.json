@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for ScreenshotConfig\nquality\n  Input should be less than or equal to 100 [type=less_than_equal, input_value=150, input_type=int]",
+ "raised": "ValidationError"
+}

@@ -41,14 +41,27 @@ from typing import Any, Final, Literal, Protocol, cast, overload
 
 from pydantic import BaseModel as _BaseModel
 
-from onyxweb._logging import configure as _configure_logging, logger, set_log_level
+from onyxweb._logging import configure as _configure_logging
+from onyxweb._logging import logger, set_log_level
 from onyxweb._onyxweb import (
     ChromeExitedError as ChromeExitedError,
+)
+from onyxweb._onyxweb import (
     Client as _RustClient,
+)
+from onyxweb._onyxweb import (
     Dom as Dom,
+)
+from onyxweb._onyxweb import (
     Element as Element,
+)
+from onyxweb._onyxweb import (
     OnyxwebError as OnyxwebError,
+)
+from onyxweb._onyxweb import (
     QueueTimeoutError as QueueTimeoutError,
+)
+from onyxweb._onyxweb import (
     _error_kinds,
     _FetchOutput,
     _RenderOutput,
@@ -76,9 +89,17 @@ from onyxweb.config import (
 )
 from onyxweb.download import (
     CHROME_VERSION as CHROME_VERSION,
+)
+from onyxweb.download import (
     OnyxwebDownloadError as OnyxwebDownloadError,
+)
+from onyxweb.download import (
     aensure_chrome as aensure_chrome,
+)
+from onyxweb.download import (
     ensure_chrome as ensure_chrome,
+)
+from onyxweb.download import (
     find_chrome as find_chrome,
 )
 from onyxweb.records import (
@@ -189,8 +210,8 @@ class ConsoleMessage:
             ``"debug"`` / ``"trace"``.
         text: The rendered message body (chrome stringifies any non-string
             arguments before delivering the event).
-        timestamp: ``time.time()`` (seconds since epoch) at the moment the
-            event was captured by onyxweb.
+        timestamp: Seconds since the epoch, on Chrome's clock, when the page made
+            the call or threw the error. Messages are listed in this order.
     """
 
     type: Literal["log", "info", "warning", "error", "debug", "trace"]

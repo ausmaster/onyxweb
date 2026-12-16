@@ -1,0 +1,22 @@
+{
+ "built": [],
+ "client_kwargs": null,
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {
+   "refused_url": 1
+  },
+  "retries": 0
+ },
+ "log": [
+  "fetch 127.0.0.1/secret engine=full failed refused_url in {ms}"
+ ],
+ "outcome": {
+  "code": "refused_url",
+  "kind": null,
+  "message": "'http://127.0.0.1/secret?k=v' points at a private or internal address (127.0.0.1); only public addresses are fetched.",
+  "raised": "RefusedUrl",
+  "url": null
+ },
+ "reached": []
+}

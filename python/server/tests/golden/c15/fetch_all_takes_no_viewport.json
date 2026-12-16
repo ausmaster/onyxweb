@@ -1,0 +1,19 @@
+{
+ "browsers": [],
+ "responses": [
+  {
+   "body": {
+    "error": {
+     "kind": "invalid_request",
+     "message": "body.viewport: Extra inputs are not permitted",
+     "url": null
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 422,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for ScreenshotConfig\nformat\n  Input should be 'jpeg', 'png' or 'webp' [type=literal_error, input_value='tiff', input_type=str]",
+ "raised": "ValidationError"
+}

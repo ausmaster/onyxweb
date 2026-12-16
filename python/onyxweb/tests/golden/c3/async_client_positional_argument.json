@@ -1,0 +1,4 @@
+{
+ "message": "AsyncClient() takes only keyword args. Pass config=ClientConfig(...) or flat kwargs like AsyncClient(viewport=(w,h), concurrency=N, ...).",
+ "raised": "TypeError"
+}

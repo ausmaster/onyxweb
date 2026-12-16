@@ -1,0 +1,25 @@
+{
+ "alive": true,
+ "closed": false,
+ "fetched": [
+  [
+   "http://example.test/page",
+   {
+    "format": "webp",
+    "full_page": true,
+    "quality": 50,
+    "timeout_ms": 900
+   }
+  ]
+ ],
+ "outcome": {
+  "image": "webp",
+  "page": {
+   "final_url": "http://example.test/page",
+   "html": "<html><body>http://example.test/page</body></html>",
+   "served_as_given": false,
+   "status_code": 0
+  }
+ },
+ "sessions": []
+}

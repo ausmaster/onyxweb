@@ -1,0 +1,1302 @@
+{
+ "buckets": {
+  "comments": {
+   "records": [
+    {
+     "text": "COMMENT_ONE"
+    },
+    {
+     "text": "COMMENT_TWO"
+    },
+    {
+     "text": "COMMENT_TWO"
+    }
+   ],
+   "reprs": [
+    "<Comment 'COMMENT_ONE'>",
+    "<Comment 'COMMENT_TWO'>",
+    "<Comment 'COMMENT_TWO'>"
+   ],
+   "table": [
+    "Comments · 3",
+    "  #     size     ×  preview",
+    "  0     11 B        COMMENT_ONE",
+    "  1     11 B     2  COMMENT_TWO"
+   ]
+  },
+  "forms": {
+   "records": [
+    {
+     "inputs": [
+      {
+       "name": "csrf",
+       "type": "hidden",
+       "value": "CSRF_TOKEN"
+      },
+      {
+       "name": "q",
+       "type": "text",
+       "value": ""
+      }
+     ],
+     "method": "post",
+     "raw": "/submit",
+     "url": "{base}/submit"
+    }
+   ],
+   "reprs": [
+    "<Form post '{base}/submit' 2 fields>"
+   ],
+   "table": [
+    "Forms · 1",
+    "  #  preview",
+    "  0  post · 2 fields · {base}/submit"
+   ]
+  },
+  "iframes": {
+   "records": [
+    {
+     "raw": "inner.html",
+     "srcdoc": null,
+     "url": "{base}/inner.html",
+     "where": "external"
+    },
+    {
+     "raw": null,
+     "srcdoc": "<p>SRCDOC_BODY</p>",
+     "url": null,
+     "where": "inline"
+    },
+    {
+     "raw": "about:blank",
+     "srcdoc": null,
+     "url": "about:blank",
+     "where": "blank"
+    },
+    {
+     "raw": null,
+     "srcdoc": null,
+     "url": null,
+     "where": "blank"
+    }
+   ],
+   "reprs": [
+    "<Frame external '{base}/inner.html'>",
+    "<Frame inline '<p>SRCDOC_BODY</p>'>",
+    "<Frame blank 'about:blank'>",
+    "<Frame blank ''>"
+   ],
+   "table": [
+    "Iframes · 4 (1 inline, 1 external, 2 blank)",
+    "  #  where        size  preview",
+    "  0  external        —  {base}/inner.html",
+    "  1  inline       18 B  <p>SRCDOC_BODY</p>",
+    "  2  blank           —  about:blank · id=ad_slot",
+    "  3  blank           —  about:blank"
+   ]
+  },
+  "images": {
+   "records": [
+    {
+     "alt": "IMG_ALT",
+     "raw": "pic.png",
+     "url": "{base}/pic.png"
+    }
+   ],
+   "reprs": [
+    "<Image '{base}/pic.png' 'IMG_ALT'>"
+   ],
+   "table": [
+    "Images · 1",
+    "  #  preview",
+    "  0  {base}/pic.png"
+   ]
+  },
+  "json_ld": {
+   "records": [
+    {
+     "data": {
+      "@type": "Organization",
+      "name": "LDJSON_NAME"
+     }
+    }
+   ],
+   "reprs": [
+    "<JsonLd \"{'@type': 'Organization', 'name': 'LDJSO\">"
+   ],
+   "table": [
+    "JsonLd · 1",
+    "  #  preview",
+    "  0  {\"@type\":\"Organization\",\"name\":\"LDJSON_NAME\"}"
+   ]
+  },
+  "links": {
+   "records": [
+    {
+     "raw": "about.html",
+     "text": "ABOUT_LINK",
+     "url": "{base}/about.html"
+    },
+    {
+     "raw": "/deep/faq.html",
+     "text": "FAQ_LINK",
+     "url": "{base}/deep/faq.html"
+    }
+   ],
+   "reprs": [
+    "<Link '{base}/about.html' 'ABOUT_LINK'>",
+    "<Link '{base}/deep/faq.html' 'FAQ_LINK'>"
+   ],
+   "table": [
+    "Links · 2",
+    "  #  preview",
+    "  0  {base}/about.html",
+    "  1  {base}/deep/faq.html"
+   ]
+  },
+  "meta": {
+   "records": [
+    {
+     "content": "utf-8",
+     "name": "charset"
+    },
+    {
+     "content": "META_GENERATOR",
+     "name": "generator"
+    },
+    {
+     "content": "META_OG",
+     "name": "og:title"
+    },
+    {
+     "content": "",
+     "name": ""
+    }
+   ],
+   "reprs": [
+    "<Meta charset='utf-8'>",
+    "<Meta generator='META_GENERATOR'>",
+    "<Meta og:title='META_OG'>",
+    "<Meta =''>"
+   ],
+   "table": [
+    "Meta · 4",
+    "  #  preview",
+    "  0  charset=utf-8",
+    "  1  generator=META_GENERATOR",
+    "  2  og:title=META_OG",
+    "  3  content= id=canon"
+   ]
+  },
+  "scripts": {
+   "records": [
+    {
+     "attrs": {},
+     "raw": null,
+     "text": "window.cfg={token:'INLINE_JS_ONE'};",
+     "type": "",
+     "url": null,
+     "where": "inline"
+    },
+    {
+     "attrs": {},
+     "raw": null,
+     "text": "window.tracker='INLINE_JS_TWO';/* café PADDING_PADDING_PADDING_PADDING_PADDING PADDING_PADDING_PADDING_PADDING_PADDING_PADDING_PADDING_PADDING_PADDING_PADDING PADDING_PADDING */ var deepConfig={\"apiKey\":\"DEEP_KEY_42\"};",
+     "type": "",
+     "url": null,
+     "where": "inline"
+    },
+    {
+     "attrs": {
+      "integrity": "sha384-ABC123",
+      "nonce": "N1",
+      "src": "static/app.js"
+     },
+     "raw": "static/app.js",
+     "text": null,
+     "type": "",
+     "url": "{base}/static/app.js",
+     "where": "external"
+    },
+    {
+     "attrs": {
+      "src": "/deep/vendor.js",
+      "type": "module"
+     },
+     "raw": "/deep/vendor.js",
+     "text": null,
+     "type": "module",
+     "url": "{base}/deep/vendor.js",
+     "where": "external"
+    }
+   ],
+   "reprs": [
+    "<Script inline 35B \"window.cfg={token:'INLINE_JS_ONE'};\">",
+    "<Script inline 218B \"window.tracker='INLINE_JS_TWO';/* café P\">",
+    "<Script external '{base}/static/app.js'>",
+    "<Script external '{base}/deep/vendor.js'>"
+   ],
+   "table": [
+    "Scripts · 4 (2 inline, 2 external)",
+    "  #  where        size  preview",
+    "  0  inline       35 B  window.cfg={token:'INLINE_JS_ONE'};",
+    "  1  inline      219 B  window.tracker='INLINE_JS_TWO';/* café PADDING_PADDING_PADDI…",
+    "  2  external        —  {base}/static/app.js",
+    "  3  external        —  {base}/deep/vendor.js"
+   ]
+  },
+  "styles": {
+   "records": [
+    {
+     "media": null,
+     "raw": null,
+     "text": ".card{color:#111}/*INLINE_CSS_ONE*/",
+     "url": null,
+     "where": "inline"
+    },
+    {
+     "media": null,
+     "raw": null,
+     "text": ".row{margin:0}/*INLINE_CSS_TWO*/",
+     "url": null,
+     "where": "inline"
+    },
+    {
+     "media": "screen",
+     "raw": "site.css",
+     "text": null,
+     "url": "{base}/site.css",
+     "where": "external"
+    },
+    {
+     "media": null,
+     "raw": "/deep/print.css",
+     "text": null,
+     "url": "{base}/deep/print.css",
+     "where": "external"
+    }
+   ],
+   "reprs": [
+    "<Style inline 35B '.card{color:#111}/*INLINE_CSS_ONE*/'>",
+    "<Style inline 32B '.row{margin:0}/*INLINE_CSS_TWO*/'>",
+    "<Style external '{base}/site.css'>",
+    "<Style external '{base}/deep/print.css'>"
+   ],
+   "table": [
+    "Styles · 4 (2 inline, 2 external)",
+    "  #  where        size  preview",
+    "  0  inline       35 B  .card{color:#111}/*INLINE_CSS_ONE*/",
+    "  1  inline       32 B  .row{margin:0}/*INLINE_CSS_TWO*/",
+    "  2  external        —  {base}/site.css",
+    "  3  external        —  {base}/deep/print.css"
+   ]
+  }
+ },
+ "characters": 1602,
+ "fetched": {
+  "records": [
+   {
+    "kind": "style",
+    "raw": "site.css",
+    "url": "{base}/site.css"
+   },
+   {
+    "kind": "style",
+    "raw": "/deep/print.css",
+    "url": "{base}/deep/print.css"
+   },
+   {
+    "kind": "script",
+    "raw": "static/app.js",
+    "url": "{base}/static/app.js"
+   },
+   {
+    "kind": "script",
+    "raw": "/deep/vendor.js",
+    "url": "{base}/deep/vendor.js"
+   },
+   {
+    "kind": "image",
+    "raw": "pic.png",
+    "url": "{base}/pic.png"
+   },
+   {
+    "kind": "iframe",
+    "raw": "inner.html",
+    "url": "{base}/inner.html"
+   }
+  ],
+  "reprs": [
+   "<Resource style '{base}/site.css'>",
+   "<Resource style '{base}/deep/print.css'>",
+   "<Resource script '{base}/static/app.js'>",
+   "<Resource script '{base}/deep/vendor.js'>",
+   "<Resource image '{base}/pic.png'>",
+   "<Resource iframe '{base}/inner.html'>"
+  ],
+  "table": [
+   "Loaded · 6",
+   "  #  kind      preview",
+   "  0  style     {base}/site.css",
+   "  1  style     {base}/deep/print.css",
+   "  2  script    {base}/static/app.js",
+   "  3  script    {base}/deep/vendor.js",
+   "  4  image     {base}/pic.png",
+   "  5  iframe    {base}/inner.html"
+  ]
+ },
+ "fields": {
+  "comments": [
+   "text"
+  ],
+  "forms": [
+   "url",
+   "raw",
+   "method",
+   "inputs"
+  ],
+  "iframes": [
+   "where",
+   "srcdoc",
+   "url",
+   "raw"
+  ],
+  "images": [
+   "url",
+   "raw",
+   "alt"
+  ],
+  "json_ld": [
+   "data"
+  ],
+  "links": [
+   "url",
+   "raw",
+   "text"
+  ],
+  "meta": [
+   "name",
+   "content"
+  ],
+  "scripts": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "type",
+   "attrs"
+  ],
+  "styles": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "media"
+  ]
+ },
+ "finds": {
+  "None {'id': 'accents'}": [
+   {
+    "attrs": {
+     "id": "accents"
+    },
+    "repr": "<Element tag=\"p\" text=\"aééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé…\">",
+    "text": "aéééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+   }
+  ],
+  "None {'name': 'csrf'}": [
+   {
+    "attrs": {
+     "name": "csrf",
+     "type": "hidden",
+     "value": "CSRF_TOKEN"
+    },
+    "repr": "<Element tag=\"input\" text=\"\">",
+    "text": ""
+   }
+  ],
+  "a {'id': 'accents'}": [],
+  "h1 {}": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"h1\" text=\"VISIBLE_HEADING\">",
+    "text": "VISIBLE_HEADING"
+   }
+  ],
+  "input {}": [
+   {
+    "attrs": {
+     "name": "csrf",
+     "type": "hidden",
+     "value": "CSRF_TOKEN"
+    },
+    "repr": "<Element tag=\"input\" text=\"\">",
+    "text": ""
+   },
+   {
+    "attrs": {
+     "name": "q",
+     "type": "text",
+     "value": ""
+    },
+    "repr": "<Element tag=\"input\" text=\"\">",
+    "text": ""
+   }
+  ],
+  "meta {}": [
+   {
+    "attrs": {
+     "charset": "utf-8"
+    },
+    "repr": "<Element tag=\"meta\" text=\"\">",
+    "text": ""
+   },
+   {
+    "attrs": {
+     "content": "META_GENERATOR",
+     "name": "generator"
+    },
+    "repr": "<Element tag=\"meta\" text=\"\">",
+    "text": ""
+   },
+   {
+    "attrs": {
+     "content": "META_OG",
+     "property": "og:title"
+    },
+    "repr": "<Element tag=\"meta\" text=\"\">",
+    "text": ""
+   },
+   {
+    "attrs": {
+     "content": "",
+     "id": "canon"
+    },
+    "repr": "<Element tag=\"meta\" text=\"\">",
+    "text": ""
+   }
+  ],
+  "p {'id': 'accents'}": [
+   {
+    "attrs": {
+     "id": "accents"
+    },
+    "repr": "<Element tag=\"p\" text=\"aééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé…\">",
+    "text": "aéééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+   }
+  ]
+ },
+ "main_text": "VISIBLE_HEADING\nBody sentence.\naéééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\nABOUT_LINK FAQ_LINK",
+ "overview": [
+  "bucket    where          n      size",
+  "──────────────────────────────────────",
+  "scripts   inline         2     254 B",
+  "          external       2         —",
+  "styles    inline         2      67 B",
+  "          external       2         —",
+  "iframes   inline         1      18 B",
+  "          external       1         —",
+  "          blank          2         —",
+  "comments                 3      33 B",
+  "forms                    1         —",
+  "meta                     4         —",
+  "json_ld                  1      45 B",
+  "links                    2         —",
+  "images                   1         —",
+  "text                           192 B",
+  "──────────────────────────────────────",
+  "total                         1.7 KB"
+ ],
+ "published": "None",
+ "repr": "<RenderResult 1.7 KB · 4 scripts · 4 styles · 1 form · 2 links · 192 B text · '{base}/page.html'>",
+ "searches": [
+  {
+   "across_the_page": [
+    "scripts"
+   ],
+   "matches": [
+    [
+     0,
+     "text",
+     19,
+     32,
+     "INLINE_JS_ONE",
+     [],
+     "<Match #0 text 'INLINE_JS_ONE'>"
+    ]
+   ],
+   "search": [
+    "scripts",
+    "INLINE_JS_ONE",
+    {}
+   ],
+   "table": [
+    "Scripts · 1 of 4 matching 'INLINE_JS_ONE'",
+    "  #  where        size  preview",
+    "  0  inline       35 B  window.cfg={token:'INLINE_JS_ONE'};"
+   ]
+  },
+  {
+   "across_the_page": [
+    "scripts"
+   ],
+   "matches": [
+    [
+     1,
+     "text",
+     39,
+     46,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     47,
+     54,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     55,
+     62,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     63,
+     70,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     71,
+     78,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     79,
+     86,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     87,
+     94,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     95,
+     102,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     103,
+     110,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     111,
+     118,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     119,
+     126,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     127,
+     134,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     135,
+     142,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     143,
+     150,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     151,
+     158,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     159,
+     166,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ],
+    [
+     1,
+     "text",
+     167,
+     174,
+     "PADDING",
+     [],
+     "<Match #1 text 'PADDING'>"
+    ]
+   ],
+   "search": [
+    "scripts",
+    "PADDING",
+    {}
+   ],
+   "table": [
+    "Scripts · 1 of 4 matching 'PADDING'",
+    "  #  where        size  preview",
+    "  0  inline      219 B  …LINE_JS_TWO';/* café PADDING_PADDING_PADDING_PADDING_PADDIN…"
+   ]
+  },
+  {
+   "across_the_page": [
+    "scripts"
+   ],
+   "matches": [
+    [
+     2,
+     "url",
+     30,
+     36,
+     "app.js",
+     [],
+     "<Match #2 url 'app.js'>"
+    ]
+   ],
+   "search": [
+    "scripts",
+    "app.js",
+    {}
+   ],
+   "table": [
+    "Scripts · 1 of 4 matching 'app.js'",
+    "  #  where     preview",
+    "  0  external  {base}/static/app.js"
+   ]
+  },
+  {
+   "across_the_page": [
+    "scripts"
+   ],
+   "matches": [
+    [
+     2,
+     "attrs",
+     0,
+     13,
+     "sha384-ABC123",
+     [],
+     "<Match #2 attrs 'sha384-ABC123'>"
+    ]
+   ],
+   "search": [
+    "scripts",
+    "sha384-ABC123",
+    {}
+   ],
+   "table": [
+    "Scripts · 1 of 4 matching 'sha384-ABC123'",
+    "  #  where     preview",
+    "  0  external  {base}/static/app.js"
+   ]
+  },
+  {
+   "across_the_page": [
+    "scripts"
+   ],
+   "matches": [
+    [
+     2,
+     "attrs",
+     0,
+     5,
+     "nonce",
+     [],
+     "<Match #2 attrs 'nonce'>"
+    ]
+   ],
+   "search": [
+    "scripts",
+    "nonce",
+    {}
+   ],
+   "table": [
+    "Scripts · 1 of 4 matching 'nonce'",
+    "  #  where     preview",
+    "  0  external  {base}/static/app.js"
+   ]
+  },
+  {
+   "across_the_page": [
+    "forms"
+   ],
+   "matches": [
+    [
+     0,
+     "inputs",
+     0,
+     10,
+     "CSRF_TOKEN",
+     [],
+     "<Match #0 inputs 'CSRF_TOKEN'>"
+    ]
+   ],
+   "search": [
+    "forms",
+    "CSRF_TOKEN",
+    {}
+   ],
+   "table": [
+    "Forms · 1 of 1 matching 'CSRF_TOKEN'",
+    "  #  preview",
+    "  0  post · 2 fields · {base}/submit"
+   ]
+  },
+  {
+   "across_the_page": [
+    "json_ld"
+   ],
+   "matches": [
+    [
+     0,
+     "data",
+     0,
+     11,
+     "LDJSON_NAME",
+     [],
+     "<Match #0 data 'LDJSON_NAME'>"
+    ]
+   ],
+   "search": [
+    "json_ld",
+    "LDJSON_NAME",
+    {}
+   ],
+   "table": [
+    "JsonLd · 1 of 1 matching 'LDJSON_NAME'",
+    "  #  preview",
+    "  0  {\"@type\":\"Organization\",\"name\":\"LDJSON_NAME\"}"
+   ]
+  },
+  {
+   "across_the_page": [],
+   "matches": [],
+   "search": [
+    "scripts",
+    "external",
+    {}
+   ],
+   "table": [
+    "Scripts · 0 of 4 matching 'external'"
+   ]
+  },
+  {
+   "across_the_page": [
+    "iframes",
+    "scripts",
+    "styles"
+   ],
+   "matches": [
+    [
+     2,
+     "where",
+     0,
+     8,
+     "external",
+     [],
+     "<Match #2 where 'external'>"
+    ],
+    [
+     3,
+     "where",
+     0,
+     8,
+     "external",
+     [],
+     "<Match #3 where 'external'>"
+    ]
+   ],
+   "search": [
+    "scripts",
+    "external",
+    {
+     "field": "where"
+    }
+   ],
+   "table": [
+    "Scripts · 2 of 4 matching where:'external'",
+    "  #  where     preview",
+    "  0  external  {base}/static/app.js",
+    "  1  external  {base}/deep/vendor.js"
+   ]
+  },
+  {
+   "across_the_page": [
+    "scripts"
+   ],
+   "matches": [
+    [
+     0,
+     "text",
+     19,
+     32,
+     "INLINE_JS_ONE",
+     [],
+     "<Match #0 text 'INLINE_JS_ONE'>"
+    ]
+   ],
+   "search": [
+    "scripts",
+    "inline_js_one",
+    {}
+   ],
+   "table": [
+    "Scripts · 1 of 4 matching 'inline_js_one'",
+    "  #  where        size  preview",
+    "  0  inline       35 B  window.cfg={token:'INLINE_JS_ONE'};"
+   ]
+  },
+  {
+   "across_the_page": [],
+   "matches": [],
+   "search": [
+    "scripts",
+    "inline_js_one",
+    {
+     "case_sensitive": true
+    }
+   ],
+   "table": [
+    "Scripts · 0 of 4 matching 'inline_js_one'"
+   ]
+  },
+  {
+   "across_the_page": [
+    "scripts"
+   ],
+   "matches": [
+    [
+     0,
+     "text",
+     0,
+     6,
+     "window",
+     [],
+     "<Match #0 text 'window'>"
+    ],
+    [
+     1,
+     "text",
+     0,
+     6,
+     "window",
+     [],
+     "<Match #1 text 'window'>"
+    ]
+   ],
+   "search": [
+    "scripts",
+    "window",
+    {}
+   ],
+   "table": [
+    "Scripts · 2 of 4 matching 'window'",
+    "  #  where        size  preview",
+    "  0  inline       35 B  window.cfg={token:'INLINE_JS_ONE'};",
+    "  1  inline      219 B  window.tracker='INLINE_JS_TWO';/* café PADDING_PADDING_PADDI…"
+   ]
+  },
+  {
+   "across_the_page": [],
+   "matches": [],
+   "search": [
+    "scripts",
+    "window",
+    {
+     "field": "url"
+    }
+   ],
+   "table": [
+    "Scripts · 0 of 4 matching url:'window'"
+   ]
+  },
+  {
+   "across_the_page": [
+    "scripts"
+   ],
+   "matches": [
+    [
+     2,
+     "url",
+     30,
+     33,
+     "app",
+     [],
+     "<Match #2 url 'app'>"
+    ]
+   ],
+   "search": [
+    "scripts",
+    "app",
+    {
+     "field": "url"
+    }
+   ],
+   "table": [
+    "Scripts · 1 of 4 matching url:'app'",
+    "  #  where     preview",
+    "  0  external  {base}/static/app.js"
+   ]
+  },
+  {
+   "across_the_page": [
+    "scripts"
+   ],
+   "matches": [
+    [
+     0,
+     "text",
+     19,
+     32,
+     "INLINE_JS_ONE",
+     [
+      "ONE"
+     ],
+     "<Match #0 text 'ONE'>"
+    ],
+    [
+     1,
+     "text",
+     16,
+     29,
+     "INLINE_JS_TWO",
+     [
+      "TWO"
+     ],
+     "<Match #1 text 'TWO'>"
+    ]
+   ],
+   "search": [
+    "scripts",
+    "INLINE_JS_(ONE|TWO)",
+    {
+     "regex": true
+    }
+   ],
+   "table": [
+    "Scripts · 2 of 4 matching /INLINE_JS_(ONE|TWO)/",
+    "  #  where        size  preview",
+    "  0  inline       35 B  window.cfg={token:'INLINE_JS_ONE'};",
+    "  1  inline      219 B  window.tracker='INLINE_JS_TWO';/* café PADDING_PADDING_PADDI…"
+   ]
+  },
+  {
+   "across_the_page": [
+    "scripts"
+   ],
+   "matches": [
+    [
+     1,
+     "text",
+     194,
+     216,
+     "\"apiKey\":\"DEEP_KEY_42\"",
+     [
+      "DEEP_KEY_42"
+     ],
+     "<Match #1 text 'DEEP_KEY_42'>"
+    ]
+   ],
+   "search": [
+    "scripts",
+    "\"apiKey\":\"(\\w+)\"",
+    {
+     "regex": true
+    }
+   ],
+   "table": [
+    "Scripts · 1 of 4 matching /\"apiKey\":\"(\\w+)\"/",
+    "  #  where        size  preview",
+    "  0  inline      219 B  …G */ var deepConfig={\"apiKey\":\"DEEP_KEY_42\"};"
+   ]
+  },
+  {
+   "across_the_page": [
+    "comments",
+    "scripts",
+    "styles"
+   ],
+   "matches": [
+    [
+     0,
+     "text",
+     7,
+     11,
+     "_ONE",
+     [],
+     "<Match #0 text '_ONE'>"
+    ]
+   ],
+   "search": [
+    "comments",
+    "_ONE",
+    {}
+   ],
+   "table": [
+    "Comments · 1 of 3 matching '_ONE'",
+    "  #     size  preview",
+    "  0     11 B  COMMENT_ONE"
+   ]
+  },
+  {
+   "across_the_page": [
+    "links",
+    "scripts",
+    "styles"
+   ],
+   "matches": [
+    [
+     1,
+     "url",
+     23,
+     27,
+     "deep",
+     [],
+     "<Match #1 url 'deep'>"
+    ]
+   ],
+   "search": [
+    "links",
+    "deep",
+    {
+     "field": "url"
+    }
+   ],
+   "table": [
+    "Links · 1 of 2 matching url:'deep'",
+    "  #  preview",
+    "  0  {base}/deep/faq.html"
+   ]
+  },
+  {
+   "across_the_page": [],
+   "matches": [],
+   "search": [
+    "scripts",
+    "zzz_absent",
+    {}
+   ],
+   "table": [
+    "Scripts · 0 of 4 matching 'zzz_absent'"
+   ]
+  }
+ ],
+ "selectors": {
+  "#accents": [
+   {
+    "attrs": {
+     "id": "accents"
+    },
+    "repr": "<Element tag=\"p\" text=\"aééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé…\">",
+    "text": "aéééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+   }
+  ],
+  "a": [
+   {
+    "attrs": {
+     "href": "about.html"
+    },
+    "repr": "<Element tag=\"a\" text=\"ABOUT_LINK\">",
+    "text": "ABOUT_LINK"
+   },
+   {
+    "attrs": {
+     "href": "/deep/faq.html"
+    },
+    "repr": "<Element tag=\"a\" text=\"FAQ_LINK\">",
+    "text": "FAQ_LINK"
+   }
+  ],
+  "body": [
+   {
+    "attrs": {
+     "data-page": "bucket"
+    },
+    "repr": "<Element tag=\"body\" text=\"VISIBLE_HEADING\\nBody sentence.\\naéééééééééééééééééééééééééééé…\">",
+    "text": "VISIBLE_HEADING\nBody sentence.\naéééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\nABOUT_LINK FAQ_LINK"
+   }
+  ],
+  "form": [
+   {
+    "attrs": {
+     "action": "/submit",
+     "method": "post"
+    },
+    "repr": "<Element tag=\"form\" text=\"\">",
+    "text": ""
+   }
+  ],
+  "h1": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"h1\" text=\"VISIBLE_HEADING\">",
+    "text": "VISIBLE_HEADING"
+   }
+  ],
+  "html": [
+   {
+    "attrs": {
+     "lang": "en"
+    },
+    "repr": "<Element tag=\"html\" text=\"Bucket Fixture\\nVISIBLE_HEADING\\nBody sentence.\\naééééééééééééé…\">",
+    "text": "Bucket Fixture\nVISIBLE_HEADING\nBody sentence.\naéééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\nABOUT_LINK FAQ_LINK"
+   }
+  ],
+  "nonexistent-tag-xyz": [],
+  "p": [
+   {
+    "attrs": {},
+    "repr": "<Element tag=\"p\" text=\"Body sentence.\">",
+    "text": "Body sentence."
+   },
+   {
+    "attrs": {
+     "id": "accents"
+    },
+    "repr": "<Element tag=\"p\" text=\"aééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé…\">",
+    "text": "aéééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+   }
+  ]
+ },
+ "sides": {
+  "content.comments": [
+   "Comments · 3",
+   "  #     size     ×  preview",
+   "  0     11 B        COMMENT_ONE",
+   "  1     11 B     2  COMMENT_TWO"
+  ],
+  "content.forms": [
+   "Forms · 1",
+   "  #  preview",
+   "  0  post · 2 fields · {base}/submit"
+  ],
+  "content.iframes": [
+   "Iframes · 1 inline",
+   "  #     size  preview",
+   "  0     18 B  <p>SRCDOC_BODY</p>"
+  ],
+  "content.json_ld": [
+   "JsonLd · 1",
+   "  #  preview",
+   "  0  {\"@type\":\"Organization\",\"name\":\"LDJSON_NAME\"}"
+  ],
+  "content.meta": [
+   "Meta · 4",
+   "  #  preview",
+   "  0  charset=utf-8",
+   "  1  generator=META_GENERATOR",
+   "  2  og:title=META_OG",
+   "  3  content= id=canon"
+  ],
+  "content.scripts": [
+   "Scripts · 2 inline",
+   "  #     size  preview",
+   "  0     35 B  window.cfg={token:'INLINE_JS_ONE'};",
+   "  1    219 B  window.tracker='INLINE_JS_TWO';/* café PADDING_PADDING_PADDI…"
+  ],
+  "content.styles": [
+   "Styles · 2 inline",
+   "  #     size  preview",
+   "  0     35 B  .card{color:#111}/*INLINE_CSS_ONE*/",
+   "  1     32 B  .row{margin:0}/*INLINE_CSS_TWO*/"
+  ],
+  "resources.iframes": [
+   "Iframes · 1 external",
+   "  #  preview",
+   "  0  {base}/inner.html"
+  ],
+  "resources.images": [
+   "Images · 1",
+   "  #  preview",
+   "  0  {base}/pic.png"
+  ],
+  "resources.links": [
+   "Links · 2",
+   "  #  preview",
+   "  0  {base}/about.html",
+   "  1  {base}/deep/faq.html"
+  ],
+  "resources.scripts": [
+   "Scripts · 2 external",
+   "  #  preview",
+   "  0  {base}/static/app.js",
+   "  1  {base}/deep/vendor.js"
+  ],
+  "resources.styles": [
+   "Styles · 2 external",
+   "  #  preview",
+   "  0  {base}/site.css",
+   "  1  {base}/deep/print.css"
+  ]
+ },
+ "text": "VISIBLE_HEADING\nBody sentence.\naéééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\nABOUT_LINK FAQ_LINK",
+ "title": "Bucket Fixture"
+}

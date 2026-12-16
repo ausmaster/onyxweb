@@ -1,0 +1,7 @@
+{
+ "error": "RaiseRefused",
+ "log": [
+  "DEBUG 640 egress places: 1856 open files needed, soft limit 256, hard limit {none}"
+ ],
+ "message": "the egress proxy's 640 places need 1856 open files, and the system refused to raise this process's limit (RLIMIT_NOFILE) from 256 to 1856; raise the system's cap on open files per process, or lower ONYXWEB_SERVER_CONCURRENCY: each tab over 4 takes 160 open files, and each of the first 4 takes 32."
+}

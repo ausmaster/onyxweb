@@ -1,73 +1,179 @@
 """C11 real sites — a live site behaves as the local contracts promise.
 
-Opt-in via the ``benchmark`` / ``real_sites`` markers (excluded from the default
-run, see pyproject's ``addopts = "-m 'not benchmark'"``). Four independent live
-targets: cnn.com (Akamai's UA first-byte-match, guarding the C10 stealth preset),
-a raw throughput gauntlet, a live Cloudflare Turnstile widget (C9's anti-bot
-verdict + C1's ``include_shadow_dom``), and lit.dev's real web components (C8's
-shadow-DOM buckets).
+Opt-in: the ``benchmark`` and ``real_sites`` markers keep it out of the default run (see
+pyproject's ``addopts``). A live site changes, so no output is stored. Each input names the
+few readings that must hold, and a site that is down or declines to serve skips.
+
+General check, over a corpus:
+
+- ``SITES``: a live page, fetched as the input says, gives the readings written beside it.
+  Some inputs read the stealth preset's full page past a first-byte UA match, or a real
+  certificate. Others read a live anti-bot widget's verdict, or real shadow DOM captured only
+  when asked for.
+
+The gauntlet below it measures throughput; it prints numbers and fails only on mass failure.
 
     uv run pytest -m real_sites -s tests/test_c11_real_sites.py
     uv run pytest -m benchmark -s tests/test_c11_real_sites.py   # + the gauntlet
 
-Gauntlet env vars — ONYXWEB_GAUNTLET_URLS (default 100, sweep URLs),
-ONYXWEB_GAUNTLET_BIG (500, max-throughput run), ONYXWEB_GAUNTLET_MAX_C (128,
-sweep ceiling), ONYXWEB_GAUNTLET_THREADS (32, Python threads),
-ONYXWEB_NAV_TIMEOUT_MS (10000, per-URL cap).
+Gauntlet environment variables: ONYXWEB_GAUNTLET_URLS (default 100, sweep URLs),
+ONYXWEB_GAUNTLET_BIG (500, the largest run), ONYXWEB_GAUNTLET_MAX_C (128, sweep ceiling),
+ONYXWEB_GAUNTLET_THREADS (32, Python threads), ONYXWEB_NAV_TIMEOUT_MS (10000, per URL).
 """
 
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from os import environ
 from pathlib import Path
 from random import Random
 from statistics import median
 from time import perf_counter
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import pytest
 from onyxweb import Client, FetchResult, OnyxwebError, RenderResult
 from onyxweb.presets.shell import stealth
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 pytestmark = [pytest.mark.benchmark, pytest.mark.real_sites]
 
+_TURNSTILE: Final[str] = "https://peet.ws/turnstile-test/"  # public pages with real sitekeys
+_TURNSTILE_SETTLE_MS: Final[int] = 15_000
+_TOKEN: Final[str] = 'input[name="cf-turnstile-response"]'  # noqa: S105  # a CSS selector
+_LIT: Final[str] = "https://lit.dev/"  # about 76 shadow hosts; its cookie banner text is inside 1
+_LIT_SETTLE_MS: Final[int] = 8_000
+_COUNT_HOSTS: Final[str] = """
+(() => { let n = 0;
+  const walk = (r) => r.querySelectorAll('*').forEach(el => {
+    if (el.shadowRoot) { n++; walk(el.shadowRoot); } });
+  walk(document); return n; })()
+"""
 
-def test_stealth_basic_preset_fetches_cnn() -> None:
-    """Without stealth, cnn.com returns ~250 B ``Unknown Error`` because Akamai
-    first-byte-matches ``HeadlessChrome`` in the UA. With ``stealth.BASIC``,
-    the real 5 MB homepage comes through."""
-    with Client(**stealth.BASIC, navigation_timeout_ms=20_000) as c:
-        html = c.fetch("https://cnn.com")
-    assert len(html) > 1_000_000, (
-        f"cnn.com with stealth.BASIC returned only {len(html)} bytes — "
-        f"anti-bot tripwire reactivated? Body head: {str(html)[:400]!r}"
-    )
+
+def _token(r: RenderResult) -> str:
+    el = r.dom.query_one(_TOKEN)
+    return (el.attr("value") or "") if el else ""
 
 
-URL_FILE = Path(__file__).resolve().parent / "urls_bench_big.txt"
-SWEEP_URL_COUNT = int(environ.get("ONYXWEB_GAUNTLET_URLS", "100"))
-BIG_URL_COUNT = int(environ.get("ONYXWEB_GAUNTLET_BIG", "500"))
-MAX_CONCURRENCY = int(environ.get("ONYXWEB_GAUNTLET_MAX_C", "128"))
-PYTHON_THREADS = int(environ.get("ONYXWEB_GAUNTLET_THREADS", "32"))
-NAV_TIMEOUT_MS = int(environ.get("ONYXWEB_NAV_TIMEOUT_MS", "10000"))
+@dataclass(frozen=True)
+class Site:
+    """A live URL, how to fetch it, what to read off each result, and the readings."""
+
+    url: str
+    read: Callable[[RenderResult], object]
+    expected: object
+    client: dict[str, Any] = field(default_factory=dict)
+    fetch: dict[str, Any] = field(default_factory=dict)
+    shadow_too: bool = False  # also fetch with include_shadow_dom; read gives (plain, deep)
+    skip_when: Callable[[RenderResult], str] = lambda _r: ""  # a reason the site declined
+
+
+_FULL: Final[dict[str, Any]] = {"engine": "full", "navigation_timeout_ms": 45_000}
+SITES: Final[dict[str, Site]] = {
+    # Without stealth, Akamai answers about 250 bytes because the UA names HeadlessChrome.
+    "stealth_basic_passes_a_first_byte_ua_match": Site(
+        "https://cnn.com",
+        lambda r: len(r.html) > 1_000_000,
+        expected=True,
+        client={**stealth.BASIC, "navigation_timeout_ms": 20_000},
+    ),
+    "a_real_certificate": Site(
+        "https://example.com/",
+        lambda r: (
+            r.metadata.cert_info is not None
+            and any("example" in san.lower() for san in r.metadata.cert_info.sans)
+        ),
+        expected=True,
+    ),
+    # The token field is light DOM, so a plain fetch must judge it right.
+    "passive_turnstile_is_resolved": Site(
+        _TURNSTILE + "non-interactive.html",
+        lambda r: (
+            r.anti_bot and r.anti_bot.vendor,
+            r.anti_bot and r.anti_bot.resolved,
+            _token(r) != "XXXX.DUMMY.TOKEN.XXXX",
+        ),
+        ("cloudflare", True, True),
+        client=_FULL,
+        fetch={"wait_after_ms": _TURNSTILE_SETTLE_MS},
+        skip_when=lambda r: "" if _token(r) else "Cloudflare issued no token to this address",
+    ),
+    "managed_turnstile_is_unresolved": Site(
+        _TURNSTILE + "managed.html",
+        lambda r: r.anti_bot and r.anti_bot.resolved,
+        expected=False,
+        client=_FULL,
+        fetch={"wait_after_ms": _TURNSTILE_SETTLE_MS},
+        skip_when=lambda r: "the managed widget passed on its own" if _token(r) else "",
+    ),
+    # The widget lives in a closed shadow root.
+    "turnstile_markup_needs_shadow_dom": Site(
+        _TURNSTILE + "managed.html",
+        lambda r: "challenges.cloudflare.com/cdn-cgi" in r.html,
+        (False, True),
+        client=_FULL,
+        fetch={"wait_after_ms": _TURNSTILE_SETTLE_MS},
+        shadow_too=True,
+    ),
+    "lit_renders_shadow_hosts": Site(
+        _LIT,
+        lambda r: r.post_load_results[0] >= 5,
+        expected=True,
+        client=_FULL,
+        fetch={"wait_after_ms": _LIT_SETTLE_MS, "post_load_scripts": [_COUNT_HOSTS]},
+    ),
+    "lit_banner_text_needs_shadow_dom": Site(
+        _LIT,
+        lambda r: ("<litdev-cookie-banner" in r.html, "Cookies consent notice" in r.html),
+        ((True, False), (True, True)),
+        client=_FULL,
+        fetch={"wait_after_ms": _LIT_SETTLE_MS},
+        shadow_too=True,
+    ),
+}
+
+
+def _fetch(site: Site, **extra: Any) -> RenderResult:
+    try:
+        with Client(**site.client, **extra) as c:
+            r = c.fetch(site.url, **site.fetch)
+    except (OnyxwebError, TimeoutError) as e:
+        pytest.skip(f"{site.url} unreachable: {e}")
+    if reason := site.skip_when(r):
+        pytest.skip(reason)
+    return r
+
+
+@pytest.mark.parametrize("name", list(SITES))
+def test_site(name: str) -> None:
+    """A live page gives the readings written beside it."""
+    site = SITES[name]
+    reading = site.read(_fetch(site))
+    if site.shadow_too:
+        reading = (reading, site.read(_fetch(site, include_shadow_dom=True)))
+    assert reading == site.expected
+
+
+URL_FILE: Final[Path] = Path(__file__).resolve().parent / "urls_bench_big.txt"
+SWEEP_URL_COUNT: Final[int] = int(environ.get("ONYXWEB_GAUNTLET_URLS", "100"))
+BIG_URL_COUNT: Final[int] = int(environ.get("ONYXWEB_GAUNTLET_BIG", "500"))
+MAX_CONCURRENCY: Final[int] = int(environ.get("ONYXWEB_GAUNTLET_MAX_C", "128"))
+PYTHON_THREADS: Final[int] = int(environ.get("ONYXWEB_GAUNTLET_THREADS", "32"))
+NAV_TIMEOUT_MS: Final[int] = int(environ.get("ONYXWEB_NAV_TIMEOUT_MS", "10000"))
 
 
 def _classify(r: RenderResult | FetchResult | Exception) -> str:
-    """ok = real 2xx/3xx response; http4xx = got bytes but error status; fail = nav dead."""
-    if isinstance(r, Exception):
+    """Give ``ok`` for a 2xx or 3xx page, ``http4xx`` for an error status, ``fail`` for none."""
+    if isinstance(r, Exception) or not r.status_code:
         return "fail"
-    if not r.status_code:
-        return "fail"
-    if r.status_code >= 400:
-        return "http4xx"
-    return "ok"
+    return "http4xx" if r.status_code >= 400 else "ok"
 
 
-def _count_ok(
-    results: list[RenderResult | FetchResult | bytes | Exception],
-    capture: str,
-) -> int:
+def _count_ok(results: list[RenderResult | FetchResult | bytes | Exception], capture: str) -> int:
     if capture == "png":
         return sum(1 for b in results if isinstance(b, bytes) and b)
     return sum(1 for r in results if not isinstance(r, bytes) and _classify(r) == "ok")
@@ -86,35 +192,22 @@ def _expand(clean: list[str], n: int) -> list[str]:
 
 
 @pytest.fixture(scope="module")
-def raw_urls() -> list[str]:
+def clean_urls() -> list[str]:
+    """Give the seed URLs that load twice in a row; this also warms DNS and Chrome's cache."""
     if not URL_FILE.is_file():
         pytest.skip(f"URL seed file missing: {URL_FILE}")
-    base = [
+    seeds = [
         ln.strip()
         for ln in URL_FILE.read_text().splitlines()
         if ln.strip() and not ln.startswith("#")
     ]
-    pool: list[str] = []
-    while len(pool) < SWEEP_URL_COUNT:
-        pool.extend(base)
-    Random(42).shuffle(pool)
-    return pool[:SWEEP_URL_COUNT]
-
-
-@pytest.fixture(scope="module")
-def clean_urls(raw_urls: list[str]) -> list[str]:
-    """Prewarm + filter: probe every unique URL twice, keep only those that
-    succeeded both passes. Also warms DNS + Chrome cache so later phases
-    measure actual throughput and not nav-timeout wall time from flaky URLs.
-    """
-    uniq = sorted(set(raw_urls))
+    uniq = sorted(set(_expand(seeds, SWEEP_URL_COUNT)))
     _banner(f"prewarm + filter — probing {len(uniq)} unique URLs (2 passes)")
     survivors = set(uniq)
     with Client(concurrency=16, navigation_timeout_ms=NAV_TIMEOUT_MS) as client:
         for pass_n in (1, 2):
             t = perf_counter()
             results = client.batch(uniq, capture="html")
-            elapsed = perf_counter() - t
             bad = {
                 url
                 for url, r in zip(uniq, results, strict=True)
@@ -122,23 +215,21 @@ def clean_urls(raw_urls: list[str]) -> list[str]:
             }
             survivors -= bad
             print(
-                f"  pass {pass_n}: {len(uniq) - len(bad)}/{len(uniq)} ok in {elapsed:.1f}s "
-                f"(dropped {len(bad)} this pass)"
+                f"  pass {pass_n}: {len(uniq) - len(bad)}/{len(uniq)} ok"
+                f" in {perf_counter() - t:.1f}s"
             )
     final = [u for u in uniq if u in survivors]
     if not final:
         pytest.skip("no URLs survived prewarm — network issue?")
-    print(f"  survivors: {len(final)} URLs")
     return final
 
 
 @pytest.fixture(scope="module")
-def sweep_result(clean_urls: list[str]) -> tuple[int, float]:
-    """Sweep concurrency levels, return (best_concurrency, best_rate)."""
+def best_concurrency(clean_urls: list[str]) -> int:
+    """Sweep concurrency levels and give the fastest."""
     urls = _expand(clean_urls, SWEEP_URL_COUNT)
     levels = [c for c in (4, 8, 16, 32, 48, 64, 96, 128) if c <= MAX_CONCURRENCY]
     _banner(f"concurrency sweep — {len(urls)} URLs, nav_timeout={NAV_TIMEOUT_MS}ms")
-    print(f"  {'concurrency':>11}  {'URL/s':>7}  {'ok':>7}  {'elapsed':>7}")
     best_c, best_rate = 0, 0.0
     for c in levels:
         with Client(concurrency=c, navigation_timeout_ms=NAV_TIMEOUT_MS) as client:
@@ -146,232 +237,60 @@ def sweep_result(clean_urls: list[str]) -> tuple[int, float]:
             results = client.batch(urls, capture="html")
             elapsed = perf_counter() - t0
         rate = len(urls) / elapsed
-        ok = _count_ok(results, "html")
-        marker = " ★" if rate > best_rate else ""
-        print(f"  {c:>11d}  {rate:>6.2f}   {ok:>3d}/{len(urls):<3d}  {elapsed:>6.2f}s{marker}")
+        print(f"  {c:>4d}  {rate:>6.2f} URL/s  {_count_ok(results, 'html'):>3d}/{len(urls)} ok")
         if rate > best_rate:
             best_c, best_rate = c, rate
-    return best_c, best_rate
-
-
-@pytest.fixture(scope="module")
-def best_concurrency(sweep_result: tuple[int, float]) -> int:
-    return sweep_result[0]
-
-
-def test_sweep_picks_reasonable_concurrency(sweep_result: tuple[int, float]) -> None:
-    best_c, best_rate = sweep_result
     assert best_rate > 1.0, f"peak throughput unreasonably low: {best_rate:.2f} URL/s"
+    return best_c
 
 
-def test_capture_modes(clean_urls: list[str], best_concurrency: int) -> None:
-    urls = _expand(clean_urls, SWEEP_URL_COUNT)
-    _banner(f"capture-mode comparison at concurrency={best_concurrency}")
-    print(f"  {'mode':>6}  {'URL/s':>7}  {'ok':>7}  {'elapsed':>7}")
-    for mode in ("html", "png", "both"):
-        with Client(
-            concurrency=best_concurrency, navigation_timeout_ms=NAV_TIMEOUT_MS
-        ) as client:
-            t0 = perf_counter()
-            results = client.batch(urls, capture=mode)
-            elapsed = perf_counter() - t0
-        rate = len(urls) / elapsed
-        ok = _count_ok(results, mode)
-        print(f"  {mode:>6}  {rate:>6.2f}   {ok:>3d}/{len(urls):<3d}  {elapsed:>6.2f}s")
+CAPTURES: Final[dict[str, Literal["html", "png", "both"]]] = {
+    "html": "html",
+    "png": "png",
+    "both": "both",
+    "threads": "html",  # Python threads driving 1 client prove the extension releases the GIL
+    "big_html": "html",
+    "big_both": "both",
+}
 
 
-def test_python_threads_drive(clean_urls: list[str], best_concurrency: int) -> None:
-    """Prove the GIL-release model: N Python threads drive ONE Client in parallel."""
-    urls = _expand(clean_urls, SWEEP_URL_COUNT)
-    _banner(
-        f"Python-thread drive — {PYTHON_THREADS} threads × Client(concurrency={best_concurrency})"
-    )
+@pytest.mark.parametrize("shape", list(CAPTURES))
+def test_throughput(clean_urls: list[str], best_concurrency: int, shape: str) -> None:
+    """A run at the fastest concurrency, by capture mode, by Python threads, and at size."""
+    urls = _expand(clean_urls, BIG_URL_COUNT if shape.startswith("big_") else SWEEP_URL_COUNT)
+    capture = CAPTURES[shape]
+    _banner(f"{shape} — {len(urls)} URLs, concurrency={best_concurrency}")
     latencies: list[float] = []
-    errors = 0
-    with Client(
-        concurrency=best_concurrency, navigation_timeout_ms=NAV_TIMEOUT_MS
-    ) as client:
-
-        def work(url: str) -> float:
-            t = perf_counter()
-            try:
-                r = client.fetch(url)
-                if _classify(r) != "ok":
-                    return -1.0
-            except Exception:
-                return -1.0
-            return perf_counter() - t
-
+    with Client(concurrency=best_concurrency, navigation_timeout_ms=NAV_TIMEOUT_MS) as client:
         t0 = perf_counter()
-        with ThreadPoolExecutor(max_workers=PYTHON_THREADS) as pool:
-            for lat in pool.map(work, urls):
-                if lat >= 0:
-                    latencies.append(lat)
-                else:
-                    errors += 1
+        if shape == "threads":
+
+            def work(url: str) -> RenderResult | Exception:
+                t = perf_counter()
+                try:
+                    r = client.fetch(url)
+                except Exception as e:  # noqa: BLE001  # a failed URL is counted, not raised
+                    return e
+                latencies.append(perf_counter() - t)
+                return r
+
+            with ThreadPoolExecutor(max_workers=PYTHON_THREADS) as pool:
+                results: list[Any] = list(pool.map(work, urls))
+        else:
+            results = client.batch(urls, capture=capture)
         elapsed = perf_counter() - t0
-    rate = len(urls) / elapsed
-    print(f"  {rate:.2f} URL/s   {len(urls) - errors}/{len(urls)} ok   {elapsed:.2f}s")
+    ok = _count_ok(results, capture)
+    print(f"  {len(urls) / elapsed:.2f} URL/s   {ok}/{len(urls)} ok   wall {elapsed:.1f}s")
     if latencies:
         s = sorted(latencies)
-
-        def pctile(q: float) -> float:
-            return s[min(int(len(s) * q), len(s) - 1)]
-
         print(
-            f"  per-URL latency: p50={median(s):.2f}s  "
-            f"p95={pctile(0.95):.2f}s  p99={pctile(0.99):.2f}s"
+            f"  per-URL latency: p50={median(s):.2f}s"
+            f"  p95={s[min(int(len(s) * 0.95), len(s) - 1)]:.2f}s"
         )
-    assert errors < len(urls) // 2, f"too many errors: {errors}/{len(urls)}"
-
-
-@pytest.mark.parametrize("capture", ["html", "both"])
-def test_max_throughput(
-    clean_urls: list[str],
-    best_concurrency: int,
-    capture: Literal["html", "both"],
-) -> None:
-    """Headline number — a big run at the winning concurrency."""
-    urls = _expand(clean_urls, BIG_URL_COUNT)
-    _banner(f"MAX THROUGHPUT — {len(urls)} URLs, concurrency={best_concurrency}, capture={capture}")
-    with Client(
-        concurrency=best_concurrency, navigation_timeout_ms=NAV_TIMEOUT_MS
-    ) as client:
-        t0 = perf_counter()
-        results = client.batch(urls, capture=capture)
-        elapsed = perf_counter() - t0
-    rate = len(urls) / elapsed
-    buckets = {"ok": 0, "fail": 0, "http4xx": 0}
-    for r in results:
-        if not isinstance(r, bytes):
-            buckets[_classify(r)] += 1
-    print(
-        f"  ★ {rate:.2f} URL/s   "
-        f"{buckets['ok']} ok / {buckets['http4xx']} 4xx / {buckets['fail']} fail   "
-        f"wall {elapsed:.1f}s"
-    )
     if capture == "both":
         fetches = [r for r in results if isinstance(r, FetchResult)]
-        html_mb = sum(len(r.html) for r in fetches) / 1e6
-        png_mb = sum(len(r.png) for r in fetches) / 1e6
-        print(f"  payload: {html_mb:.1f} MB html + {png_mb:.1f} MB png")
-    assert buckets["fail"] < len(urls) // 2, f"too many failures: {buckets}"
-
-
-#
-# tests/test_c9_anti_bot.py pins detection/self-heal against local fixtures;
-# these prove the same verdicts against a live Cloudflare widget with a real
-# sitekey, where the DOM shape and token format are Cloudflare's, not ours.
-# Target: pagpeter's public per-mode test pages (real sitekeys, neutral pages).
-
-_TURNSTILE_BASE = "https://peet.ws/turnstile-test/"
-_TURNSTILE_SETTLE_MS = 15_000
-_TOKEN_SEL = 'input[name="cf-turnstile-response"]'
-
-
-def _fetch_turnstile(path: str, **kw: object) -> RenderResult:
-    try:
-        with Client(engine="full", navigation_timeout_ms=40_000) as c:
-            return c.fetch(_TURNSTILE_BASE + path, wait_after_ms=_TURNSTILE_SETTLE_MS, **kw)  # type: ignore[arg-type]
-    except (OnyxwebError, TimeoutError) as e:
-        pytest.skip(f"{_TURNSTILE_BASE}{path} unreachable: {e}")
-
-
-def _turnstile_token(r: RenderResult) -> str:
-    el = r.dom.query_one(_TOKEN_SEL)
-    return (el.attr("value") or "") if el else ""
-
-
-def test_passive_pass_reports_resolved_without_shadow_patch() -> None:
-    """Non-interactive mode issues a token with no interaction → resolved.
-
-    Deliberately passes no ``scripts=`` — the token field is light-DOM, so
-    ``anti_bot`` must be accurate on a plain ``fetch()``.
-    """
-    r = _fetch_turnstile("non-interactive.html")
-    token = _turnstile_token(r)
-    if not token:
-        pytest.skip("Cloudflare declined to issue a token from this IP/session")
-    assert token != "XXXX.DUMMY.TOKEN.XXXX", "expected a real token, not the test-key dummy"
-    assert r.anti_bot is not None
-    assert r.anti_bot.vendor == "cloudflare"
-    assert r.anti_bot.resolved is True
-
-
-def test_interactive_gate_reports_unresolved() -> None:
-    """Managed mode withholds the token until interaction → not resolved."""
-    r = _fetch_turnstile("managed.html")
-    if _turnstile_token(r):
-        pytest.skip("managed widget auto-passed; nothing to assert about the gate")
-    assert r.anti_bot is not None
-    assert r.anti_bot.resolved is False
-
-
-def test_include_shadow_dom_recovers_real_widget_markup() -> None:
-    """Turnstile's widget lives in a closed shadow root — captured only when enabled."""
-    plain = _fetch_turnstile("managed.html")
-    assert "challenges.cloudflare.com/cdn-cgi" not in plain.html
-
-    try:
-        with Client(
-            engine="full", navigation_timeout_ms=40_000, include_shadow_dom=True
-        ) as c:
-            deep = c.fetch(_TURNSTILE_BASE + "managed.html", wait_after_ms=_TURNSTILE_SETTLE_MS)
-    except (OnyxwebError, TimeoutError) as e:
-        pytest.skip(f"unreachable: {e}")
-    assert "challenges.cloudflare.com/cdn-cgi" in deep.html
-    assert deep.dom.query_one("iframe") is not None
-
-
-#
-# The mocked C8/C1 tests pin the ``include_shadow_dom`` mechanism; this proves
-# the gap and the fix are real on a production site. lit.dev renders ~76 shadow
-# hosts, and its cookie banner text is genuinely absent from a default capture.
-
-_SHADOW_URL = "https://lit.dev/"
-_SHADOW_SETTLE_MS = 8_000
-
-_COUNT_HOSTS = """
-(() => { let n = 0;
-  const walk = (r) => r.querySelectorAll('*').forEach(el => {
-    if (el.shadowRoot) { n++; walk(el.shadowRoot); } });
-  walk(document); return n; })()
-"""
-
-
-def _fetch_shadow(
-    *, post_load_scripts: list[str] | None = None, **client_kw: object
-) -> RenderResult:
-    try:
-        with Client(
-            engine="full",
-            navigation_timeout_ms=45_000,
-            **client_kw,  # type: ignore[arg-type]
-        ) as c:
-            return c.fetch(
-                _SHADOW_URL,
-                wait_after_ms=_SHADOW_SETTLE_MS,
-                post_load_scripts=post_load_scripts or [],
-            )
-    except (OnyxwebError, TimeoutError) as e:
-        pytest.skip(f"{_SHADOW_URL} unreachable: {e}")
-
-
-def test_real_site_uses_shadow_dom() -> None:
-    """Sanity: the target really does render shadow roots, else the rest proves nothing."""
-    r = _fetch_shadow(post_load_scripts=[_COUNT_HOSTS])
-    hosts = r.post_load_results[0]
-    assert isinstance(hosts, int) and hosts >= 5, f"expected shadow hosts, got {hosts}"
-
-
-def test_shadow_content_recovered_on_real_site() -> None:
-    """Custom-element internals are absent by default and present when enabled."""
-    plain = _fetch_shadow()
-    deep = _fetch_shadow(include_shadow_dom=True)
-
-    # lit.dev's own components; their markup only exists inside shadow roots.
-    assert "<litdev-cookie-banner" in plain.html, "sanity: host element is light-DOM"
-    assert len(deep.html) > len(plain.html), "shadow-inclusive capture should be strictly larger"
-    # The banner's rendered text lives inside the component's shadow root.
-    assert "Cookies consent notice" not in plain.html
-    assert "Cookies consent notice" in deep.html
+        print(
+            f"  payload: {sum(len(r.html) for r in fetches) / 1e6:.1f} MB html + "
+            f"{sum(len(r.png) for r in fetches) / 1e6:.1f} MB png"
+        )
+    assert ok > len(urls) // 2, f"too many failures: {len(urls) - ok}/{len(urls)}"

@@ -1,0 +1,10 @@
+{
+ "alive": true,
+ "closed": false,
+ "fetched": [],
+ "outcome": {
+  "message": "capture must be 'html'|'png'|'both', got 'invalid'",
+  "raised": "ValueError"
+ },
+ "sessions": []
+}

@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for ViewportConfig\nwidth\n  Input should be greater than or equal to 1 [type=greater_than_equal, input_value=-1, input_type=int]",
+ "raised": "ValidationError"
+}

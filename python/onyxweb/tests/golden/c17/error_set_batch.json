@@ -1,0 +1,17 @@
+{
+ "alive": true,
+ "closed": false,
+ "fetched": [
+  [
+   "http://example.test/page",
+   {}
+  ]
+ ],
+ "outcome": [
+  {
+   "message": "boom",
+   "raised": "RuntimeError"
+  }
+ ],
+ "sessions": []
+}

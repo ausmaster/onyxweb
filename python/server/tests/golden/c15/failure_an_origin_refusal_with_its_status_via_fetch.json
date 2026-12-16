@@ -1,0 +1,28 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {}
+   ],
+   "engine": "full",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": {
+    "error": {
+     "kind": "http_status",
+     "message": "boom",
+     "status": 429,
+     "url": "http://93.184.216.34/ok"
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 502,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

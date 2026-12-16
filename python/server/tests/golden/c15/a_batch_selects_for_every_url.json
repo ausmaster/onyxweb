@@ -1,0 +1,49 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {},
+    {}
+   ],
+   "engine": "full",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": [
+    {
+     "page": {
+      "final_url": "http://93.184.216.34/one",
+      "keys": [
+       "anti_bot",
+       "final_url",
+       "onyxweb_page",
+       "status_code",
+       "title"
+      ]
+     },
+     "url": "http://93.184.216.34/one"
+    },
+    {
+     "page": {
+      "final_url": "http://93.184.216.34/two",
+      "keys": [
+       "anti_bot",
+       "final_url",
+       "onyxweb_page",
+       "status_code",
+       "title"
+      ]
+     },
+     "url": "http://93.184.216.34/two"
+    }
+   ],
+   "challenge": null,
+   "encoding": "zstd",
+   "status": 200,
+   "type": "application/x-ndjson"
+  }
+ ],
+ "then": 200
+}

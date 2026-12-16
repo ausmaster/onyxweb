@@ -1,0 +1,22 @@
+{
+ "built": [],
+ "client_kwargs": null,
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {
+   "refused_option": 1
+  },
+  "retries": 0
+ },
+ "log": [
+  "batch 0 urls engine=full failed refused_option in {ms}"
+ ],
+ "outcome": {
+  "code": "refused_option",
+  "kind": null,
+  "message": "urls holds 0; send at least 1 and at most 50 (ONYXWEB_SERVER_MAX_BATCH).",
+  "raised": "RefusedOption",
+  "url": null
+ },
+ "reached": []
+}

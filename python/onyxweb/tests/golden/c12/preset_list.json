@@ -1,0 +1,8 @@
+{
+ "code": 0,
+ "files": {},
+ "headers": {},
+ "installs": [],
+ "stderr": "",
+ "stdout": "Available presets (use --preset <engine>.<purpose>.<NAME>):\n  full.stealth.BASIC\n  shell.archival.FULL_PAGE\n  shell.recon.FAST\n  shell.stealth.BASIC\n  shell.stealth.FINGERPRINT\n"
+}

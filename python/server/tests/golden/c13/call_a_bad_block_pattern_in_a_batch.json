@@ -1,0 +1,1 @@
+"refused: Error executing tool batch: block_urls: 'not a pattern' has no scheme, so Chrome can't parse it as a URLPattern; write it with one, e.g. \"*://*.doubleclick.net/*\"."

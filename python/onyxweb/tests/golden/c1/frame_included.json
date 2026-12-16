@@ -1,0 +1,22 @@
+[
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body><h1>PARENT_HEADING</h1><iframe src=\"inner.html\"><html><head></head><body><p>IFRAME_INNER</p></body></html></iframe></body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ],
+   [
+    "/inner.html",
+    "{base}/"
+   ]
+  ],
+  "status_code": 200
+ }
+]

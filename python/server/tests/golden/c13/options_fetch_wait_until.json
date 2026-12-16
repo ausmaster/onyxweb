@@ -1,0 +1,16 @@
+{
+ "asked": [
+  [
+   "https://site0.test/",
+   {
+    "wait_until": "domcontentloaded"
+   }
+  ]
+ ],
+ "blocks": [
+  "text"
+ ],
+ "built": [
+  "full"
+ ]
+}

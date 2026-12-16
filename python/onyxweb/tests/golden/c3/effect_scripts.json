@@ -1,0 +1,9 @@
+{
+ "dom_content_loaded": "ran",
+ "isolated_dom": "ran",
+ "isolated_global": null,
+ "load": "ran",
+ "new_document": "ran",
+ "url_scoped_hit": "ran",
+ "url_scoped_miss": null
+}

@@ -1,0 +1,4 @@
+{
+ "message": "unknown fetch kwarg: 'nonsense'; use one of: actions, block_navigation, block_urls, bypass_anti_bot, extra_headers, hash_navigation, post_load_scripts, scripts, timeout_ms, wait_after_ms, wait_after_post_load_ms, wait_until",
+ "raised": "TypeError"
+}

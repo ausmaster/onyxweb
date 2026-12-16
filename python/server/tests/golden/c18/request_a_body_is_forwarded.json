@@ -1,0 +1,15 @@
+{
+ "answer": "ok",
+ "dialled": [
+  [
+   "127.0.0.1",
+   "{port}"
+  ]
+ ],
+ "lookups": 1,
+ "marked": false,
+ "origin_saw": [
+  "POST /submit HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody"
+ ],
+ "status": 200
+}

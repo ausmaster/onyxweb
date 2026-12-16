@@ -1,0 +1,8 @@
+{
+ "answer": "not an HTTP request line\n",
+ "dialled": [],
+ "lookups": 0,
+ "marked": false,
+ "origin_saw": [],
+ "status": 400
+}

@@ -1,0 +1,17 @@
+{
+ "code": 0,
+ "raised": [],
+ "started": [],
+ "stderr": "",
+ "stdout": {
+  "commands": [],
+  "errors": [],
+  "options": [
+   "--help"
+  ],
+  "program": "usage: onyxweb-server mcp",
+  "variables": [
+   "ONYXWEB_SERVER_MAX_PAGES"
+  ]
+ }
+}

@@ -1,0 +1,41 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {
+     "bypass_anti_bot": true
+    }
+   ],
+   "engine": "full",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": {
+    "final_url": "http://93.184.216.34/ok",
+    "keys": [
+     "anti_bot",
+     "console_messages",
+     "elapsed_s",
+     "errors",
+     "final_url",
+     "headers",
+     "html",
+     "metadata",
+     "onyxweb_snapshot",
+     "post_load_results",
+     "status_code"
+    ],
+    "onyxweb_snapshot": 1,
+    "status_code": 0,
+    "url": null
+   },
+   "challenge": null,
+   "encoding": "zstd",
+   "status": 200,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

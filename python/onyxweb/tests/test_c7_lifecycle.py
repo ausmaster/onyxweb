@@ -1,20 +1,21 @@
 """C7 lifecycle — launch, close and Chrome install leave nothing half-done.
 
-Closing: the CDP handler task ends only once the browser goes away, so close tells
-Chrome to exit rather than waiting out the handler's timeout. Every close shape must
-return within ``CLOSE_BUDGET_S``, stop and reap the Chrome it started while the client is
-still referenced, ignore a second close, and refuse a fetch afterwards. The same holds when
-Chrome was killed first, and then every call must also raise ``ChromeExitedError`` at once.
-``alive`` is true while Chrome runs and false once it exits or the client closes.
-A frozen Chrome can't answer shutdown at all, so its close is bounded by
-``CLOSE_TIMEOUT_S`` instead.
+5 general checks, each over a corpus:
 
-Installing: ``ensure_chrome`` / ``aensure_chrome`` are the public installer a host app
-such as BBOT hooks into. ``ENSURE_ARGS`` checks each argument reaches ``download_for``
-(monkeypatched, so nothing is fetched). ``INSTALL_FAILURES`` feeds ``download_for`` a
-bad network, a bad archive or an unsupported platform: each raises
-``OnyxwebDownloadError`` naming the problem, and a prior install survives.
-``test_find_chrome`` pins the never-raising "installed?" predicate.
+- ``LIVES``: however a client lives and ends, it ends in time and leaves no Chrome process
+  and no profile. A Chrome that died under it is named by every call, at once.
+
+- ``OWNERS``: Chrome dies with the process that owns it, even one killed with no cleanup.
+
+- ``PLACES``: the resolver finds a Chrome wherever one is, at that place's stage, and a Chrome
+  that dies at launch is explained.
+
+- ``CALLS``: an install call asks the downloader for what its arguments say.
+
+- ``INSTALLS``: an install leaves the pinned build whole or changes nothing, and keeps every
+  file that is not its engine's own.
+
+A case is an input. ``test_engine_layout`` and ``test_find_chrome`` are small written tables.
 """
 
 from __future__ import annotations
@@ -22,21 +23,26 @@ from __future__ import annotations
 import signal
 import sys
 import urllib.request
+from asyncio import iscoroutine, run
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass, field
+from email.message import Message
 from gc import collect
-from inspect import isawaitable
 from io import BytesIO
+from json import dumps
 from os import environ, getpid, kill, listdir, pathsep
-from os.path import isdir
 from pathlib import Path
-from shutil import copy, which
-from subprocess import Popen, run
+from shutil import copy, rmtree, which
+from subprocess import Popen
+from subprocess import run as run_process
 from tempfile import gettempdir
 from threading import Thread, current_thread
 from time import monotonic, perf_counter, sleep
-from typing import Any, Literal, cast
+from typing import Any, Final, Literal
 from urllib.error import URLError
+from urllib.response import addinfourl
+from warnings import warn
 from zipfile import ZipFile
 
 import onyxweb.download as dl
@@ -53,17 +59,32 @@ from onyxweb import (
 )
 from psutil import AccessDenied, NoSuchProcess, Process, ZombieProcess, pid_exists
 
-needs_proc = pytest.mark.skipif(not isdir("/proc"), reason="reads /proc")
+Engine = Literal["shell", "full"]
+Ending = Literal["close", "context_manager", "aclose", "freed"]
+Knobs = dict[str, Any]
 
-CLOSE_BUDGET_S = 1.0  # a healthy close takes ~10 ms; generous for a loaded CI box
-CLOSE_TIMEOUT_S = 3.0  # mirrors CLOSE_TIMEOUT in src/client.rs
-Shape = Literal["close", "context_manager", "aclose"]
+PROC: Final[bool] = Path("/proc").is_dir()  # Chrome's processes are found by reading it
+URL: Final[str] = "data:text/html,x"
+CLOSE_BUDGET_S: Final[float] = 1.0  # a healthy close takes about 10 ms; generous for a loaded box
+CLOSE_TIMEOUT_S: Final[float] = 3.0  # mirrors CLOSE_TIMEOUT in src/client.rs
+# Full Chrome off Linux took over 1 s to close on CI's macOS and Windows runners. There the
+# close is held to the documented bound, and a warning gives the time it took.
+SLOW_CLOSE_S: Final[float] = CLOSE_TIMEOUT_S + 1.0
+DEAD_CALL_S: Final[float] = 1.0  # a call on a dead Chrome fails at once, not at a timeout
+GONE_S: Final[float] = 5.0  # how long a killed process or a removed profile may take to go
+ENGINES: Final[tuple[Engine, ...]] = ("shell", "full")
+ENDINGS: Final[tuple[Ending, ...]] = ("close", "context_manager", "aclose", "freed")
+
+
+def _now(value: object) -> object:
+    """Give a call's result, run to its end when the call gave a coroutine."""
+    return run(value) if iscoroutine(value) else value
 
 
 def _chrome_children(*, zombies: bool = False) -> set[int]:
     """Chrome processes started by this test process; zombies (unreaped) only when asked."""
     pids: set[int] = set()
-    for entry in listdir("/proc"):
+    for entry in (path.name for path in Path("/proc").iterdir()) if PROC else ():
         if not entry.isdigit():
             continue
         try:
@@ -102,169 +123,153 @@ def _settled(pids: set[int], within_s: float = CLOSE_BUDGET_S) -> bool:
     return False
 
 
-@needs_proc
-@pytest.mark.parametrize("killed", [False, True], ids=["running", "killed"])
-@pytest.mark.parametrize("shape", ["close", "context_manager", "aclose"])
-async def test_close_is_prompt_stops_chrome_and_is_final(shape: Shape, killed: bool) -> None:
-    before = _chrome_children()
-    client: Client | AsyncClient
-    if shape == "aclose":
-        client = AsyncClient(concurrency=1)
-    else:
-        client = Client(concurrency=1)
-        if shape == "context_manager":
-            client.__enter__()
-
-    async def close() -> None:
-        if isinstance(client, AsyncClient):
-            await client.aclose()
-        elif shape == "context_manager":
-            client.__exit__(None, None, None)
-        else:
-            client.close()
-
-    launched = _chrome_children() - before
-    assert launched, "expected this client to start a Chrome process"
-    assert client.alive
-    if killed:  # a Chrome that died under a live client is named on every call, then still closes
-        for pid in launched:
-            kill(pid, signal.SIGKILL)
-        assert _settled(launched, within_s=5.0), "Chrome survived SIGKILL"
-        assert not client.alive
-        await _assert_dead_chrome_is_named(client)
-
-    started = perf_counter()
-    await close()
-    assert perf_counter() - started < CLOSE_BUDGET_S
-    assert not client.alive
-    assert _settled(launched), "Chrome still running after close, though the client is referenced"
-    assert not launched & _chrome_children(zombies=True), "Chrome left unreaped after close"
-
-    await close()  # a second close is a no-op
-    with pytest.raises(RuntimeError, match="closed"):
-        if isinstance(client, AsyncClient):
-            await client.fetch("data:text/html,x")
-        else:
-            client.fetch("data:text/html,x")
-
-
-Ending = Literal["close", "context_manager", "aclose", "freed_without_close"]
-
-
 def _own_profiles() -> set[Path]:
     """The temporary profiles this process's clients made (named ``onyxweb-<pid>-<n>``)."""
     return set(Path(gettempdir()).glob(f"onyxweb-{getpid()}-*"))
 
 
-@pytest.mark.parametrize("engine", ["shell", "full"])
-@pytest.mark.parametrize("ending", ["close", "context_manager", "aclose", "freed_without_close"])
-async def test_a_client_leaves_no_profile_behind(engine: str, ending: Ending) -> None:
-    """However a client ends, the temporary profile it made for Chrome goes with it.
+def _within(seconds: float, end: Callable[[Any], object], client: object) -> bool:
+    """Run a blocking end on a thread, and say whether it returned in time.
 
-    A client freed without ``close`` used to leave its profile on disk for good, even after
-    the process exited: a few megabytes in the temp dir per client, never reclaimed.
+    On a thread, an end that never returns fails its test, and does not hang the run.
     """
-    before = _own_profiles()
-    client: Client | AsyncClient
-    if ending == "aclose":
-        client = AsyncClient(concurrency=1, engine=engine)
-        await client.fetch("data:text/html,x")
-    else:
-        client = Client(concurrency=1, engine=engine)
-        if ending == "context_manager":
-            client.__enter__()
-        client.fetch("data:text/html,x")
-    made = _own_profiles() - before
-    assert len(made) == 1, f"expected one profile for this client: {made}"
-
-    if isinstance(client, AsyncClient):
-        await client.aclose()
-    elif ending == "context_manager":
-        client.__exit__(None, None, None)
-    elif ending == "close":
-        client.close()
-    del client
-    collect()
-    deadline = monotonic() + 5.0
-    while made & _own_profiles() and monotonic() < deadline:
-        sleep(0.05)
-    assert not made & _own_profiles(), f"profile left behind after {ending}: {made}"
+    thread = Thread(target=end, args=(client,), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    return not thread.is_alive()
 
 
-@needs_proc
-def test_close_is_bounded_when_chrome_stops_responding(
-    capfd: pytest.CaptureFixture[str],
-) -> None:
-    """A wedged Chrome can't hold close hostage: the whole shutdown shares one budget."""
-    before = _chrome_children()
-    client = Client(concurrency=1)
-    launched = _chrome_children() - before
-    assert launched, "expected this Client to start a Chrome process"
-    for pid in launched:
-        kill(pid, signal.SIGSTOP)  # a frozen Chrome never answers shutdown commands
-    # Close on a thread: an unbounded close then fails fast instead of hanging the run.
-    closer = Thread(target=client.close, daemon=True)
+def _failure(client: object, call: str) -> BaseException:
+    """Give what a call on a dead Chrome raises, or for ``batch`` returns in the URL's place."""
     try:
-        closer.start()
-        closer.join(CLOSE_TIMEOUT_S + 1.0)
-        finished = not closer.is_alive()
-    finally:
-        for pid in launched:
-            kill(pid, signal.SIGKILL)  # also unblocks a close that overran
-        closer.join(5.0)
-    assert finished, f"close() still running {CLOSE_TIMEOUT_S + 1.0} s after Chrome froze"
-    # The warning proves the budget was actually hit, so the bound above isn't vacuous.
-    assert "did not shut down" in capfd.readouterr().err
+        got = _now(getattr(client, call)([URL] if call == "batch" else URL))
+    except BaseException as error:  # noqa: BLE001  # a panic is a BaseException, so it shows
+        return error
+    assert call == "batch", got
+    assert isinstance(got, list), got  # `batch` returns a list on both clients
+    assert isinstance(got[0], BaseException), got
+    return got[0]
 
 
-DEAD_CALL_S = 1.0  # a call on a dead Chrome must fail at once, not wait out a timeout
-URL = "data:text/html,x"
+@dataclass(frozen=True)
+class Life:
+    """How 1 client lives and ends."""
+
+    engine: Engine = "shell"
+    ending: Ending = "close"
+    chrome: Literal["running", "killed", "frozen"] = "running"  # Chrome's state at the end
 
 
-async def _ready(value: object) -> object:
-    """Await a call's result when it is awaitable, so sync and async clients read alike."""
-    return await value if isawaitable(value) else value
-
-
-async def _batch_failure(client: Any, url: str) -> object:
-    """``batch`` returns a failure in place; raise it so every row reads alike."""
-    items: Any = await _ready(client.batch([url]))
-    if isinstance(items[0], Exception):
-        raise items[0]
-    return items[0]
-
-
-# Every call shape, on either client class. All must name a dead Chrome.
-DEAD_CALLS: dict[str, Callable[[Any, str], object]] = {
-    "fetch": lambda c, u: c.fetch(u),
-    "screenshot": lambda c, u: c.screenshot(u),
-    "fetch_all": lambda c, u: c.fetch_all(u),
-    "batch": _batch_failure,
+LIVES: Final[dict[str, Life]] = {
+    **{f"{engine}_{ending}": Life(engine, ending) for engine in ENGINES for ending in ENDINGS},
+    # A Chrome that died under a live client is named by every call, and the client still ends.
+    **{f"killed_{ending}": Life(ending=ending, chrome="killed") for ending in ENDINGS},
+    # A frozen Chrome answers no shutdown command, so `CLOSE_TIMEOUT_S` bounds its close.
+    "frozen": Life(chrome="frozen"),
 }
+ENDS: Final[dict[str, Callable[[Any], object]]] = {
+    "close": lambda client: client.close(),
+    "context_manager": lambda client: client.__exit__(None, None, None),
+    "aclose": lambda client: run(client.aclose()),
+}
+DEAD_CALLS: Final[tuple[str, ...]] = ("fetch", "screenshot", "fetch_all", "batch")
 
 
-async def _assert_dead_chrome_is_named(client: Any) -> None:
-    """Each call shape, three times over, raises ``ChromeExitedError`` at once.
+def _kill_under(client: Client | AsyncClient, launched: set[int]) -> None:
+    """Kill Chrome under a live client, and check every call shape names its exit at once."""
+    for pid in launched:
+        kill(pid, signal.SIGKILL)
+    assert _settled(launched, within_s=GONE_S), "Chrome survived SIGKILL"
+    assert not client.alive
+    for call in DEAD_CALLS * 3:
+        began = perf_counter()
+        error = _failure(client, call)
+        assert perf_counter() - began < DEAD_CALL_S
+        assert isinstance(error, ChromeExitedError), f"{type(error).__name__}: {error}"
+        assert (error.kind, error.url) == ("chrome_exited", URL)
+        assert "exited" in str(error), str(error)
+        assert "create a new" in str(error), str(error)
 
-    Repeats matter: a failed tab recreation once left the pool empty, so the third call panicked.
+
+def _end_within(budget: float, life: Life, held: list[Any], launched: set[int]) -> bool:
+    """End the held client as `life` says, and give whether the end returned within `budget`.
+
+    A frozen Chrome is killed once the end returns or overruns.
     """
-    for call in DEAD_CALLS.values():
-        for _ in range(3):
-            started = perf_counter()
-            with pytest.raises(BaseException) as exc:  # a panic is a BaseException, so it shows
-                await _ready(call(client, URL))
-            assert perf_counter() - started < DEAD_CALL_S
-            err = exc.value
-            assert isinstance(err, ChromeExitedError), f"{type(err).__name__}: {err}"
-            assert (err.kind, err.url) == ("chrome_exited", URL)
-            assert "exited" in str(err) and "create a new" in str(err), str(err)
+    began = perf_counter()
+    try:
+        if life.ending == "freed":
+            held.clear()
+            collect()
+            return perf_counter() - began < budget
+        return _within(budget, ENDS[life.ending], held[0])
+    finally:
+        if life.chrome == "frozen":
+            for pid in launched:
+                kill(pid, signal.SIGKILL)  # also unblocks an end that overran
+
+
+@pytest.mark.parametrize("name", list(LIVES))
+def test_life(name: str, capfd: pytest.CaptureFixture[str]) -> None:
+    """However a client lives and ends, it ends in time and leaves no Chrome and no profile.
+
+    After its end a second end does nothing and a fetch is refused. A Chrome killed under it
+    is named by every call shape, 3 times over. A failed tab once left the pool empty, and the
+    3rd call then panicked.
+    """
+    life = LIVES[name]
+    if life.chrome != "running" and not PROC:
+        pytest.skip("stopping Chrome from outside reads /proc")
+    children, profiles = _chrome_children(), _own_profiles()
+    made = AsyncClient if life.ending == "aclose" else Client
+    held: list[Any] = [made(concurrency=1, engine=life.engine)]  # the only reference to it
+    if life.ending == "context_manager":
+        held[0].__enter__()
+    _now(held[0].fetch(URL))
+    launched, profile = _chrome_children() - children, _own_profiles() - profiles
+    assert held[0].alive
+    assert len(profile) == 1
+    assert launched or not PROC
+
+    if life.chrome == "killed":
+        _kill_under(held[0], launched)
+    if life.chrome == "frozen":
+        for pid in launched:
+            kill(pid, signal.SIGSTOP)
+
+    budget = CLOSE_BUDGET_S
+    if life.chrome == "frozen":
+        budget = CLOSE_TIMEOUT_S + 1.0
+    elif life.engine == "full" and not PROC:
+        budget = SLOW_CLOSE_S
+    began = perf_counter()
+    assert _end_within(budget, life, held, launched), f"the end was still running after {budget} s"
+    if life.chrome != "frozen" and (took := perf_counter() - began) > CLOSE_BUDGET_S:
+        warn(f"{name}: the end took {took:.2f} s", stacklevel=1)
+    if life.chrome == "frozen":
+        # The warning shows the budget was hit, so the bound above is not vacuous. Chrome is
+        # then killed when the client is freed, so its process is looked for after that.
+        assert "did not shut down" in capfd.readouterr().err
+    else:
+        assert _settled(launched), "Chrome still runs after the end, with the client referenced"
+        assert not launched & _chrome_children(zombies=True), "Chrome left unreaped"
+    if held:
+        assert not held[0].alive
+        assert _within(CLOSE_BUDGET_S, ENDS[life.ending], held[0])  # a second end does nothing
+        with pytest.raises(RuntimeError, match="closed"):
+            _now(held[0].fetch(URL))
+        held.clear()
+        collect()
+
+    deadline = monotonic() + GONE_S
+    while profile & _own_profiles() and monotonic() < deadline:
+        sleep(0.05)
+    assert not profile & _own_profiles(), f"profile left behind: {profile}"
+    assert _settled(launched, within_s=GONE_S), "Chrome still runs after the client is freed"
 
 
 def _chrome_tree(root_pid: int) -> set[int]:
-    """Every live Chrome process descended from `root_pid` (`psutil`, so this runs on
-    all 3 platforms — unlike `_chrome_children`, `root_pid` also need not be this test
-    process itself; the owning process below is a subprocess two levels removed).
-    """
+    """Every live Chrome process descended from `root_pid`, on any platform."""
     try:
         root = Process(root_pid)
         candidates = [root, *root.children(recursive=True)]
@@ -278,21 +283,21 @@ def _chrome_tree(root_pid: int) -> set[int]:
     return tree
 
 
-# Engine and sandbox as the owning process launches Chrome: the wrapper must stop every one.
-@pytest.mark.parametrize(
-    ("engine", "sandbox"),
-    [("shell", True), ("full", True), ("shell", False), ("full", False)],
-)
-def test_chrome_tree_does_not_survive_an_abrupt_kill_of_its_owning_process(
-    tmp_path: Path, engine: str, sandbox: bool
-) -> None:
-    """Killing only the process holding a Client — no chance for any cleanup code to
-    run, unlike closing the process group — must not orphan Chrome's whole tree.
+# Engine and sandbox as the owning process launches Chrome: the wrapper stops every one.
+OWNERS: Final[list[tuple[Engine, bool]]] = [
+    ("shell", True),
+    ("full", True),
+    ("shell", False),
+    ("full", False),
+]
 
-    Regression for a real process leak: `Browser`'s own `Drop`/`kill_on_drop` need the
-    owning process's Rust runtime to get a turn, which an abrupt kill never gives.
-    New test — nothing else in this suite kills an *external* process and checks
-    OS-level survival of what it spawned.
+
+@pytest.mark.parametrize(("engine", "sandbox"), OWNERS)
+def test_owner_killed(tmp_path: Path, engine: Engine, *, sandbox: bool) -> None:
+    """Chrome's whole tree dies with the process that owns it, killed with no cleanup.
+
+    `Browser`'s own drop needs the owning process's runtime to get a turn, which an abrupt
+    kill never gives. Only the owner is killed here, not its process group.
     """
     if engine == "full" and find_chrome(engine="full") is None:
         pytest.skip("full Chrome is not installed")
@@ -315,7 +320,7 @@ def test_chrome_tree_does_not_survive_an_abrupt_kill_of_its_owning_process(
         tree = _chrome_tree(proc.pid)
         assert tree, "expected the subprocess to have a live Chrome process tree"
         proc.kill()  # only the owning process — SIGKILL on POSIX, TerminateProcess on Windows
-        deadline = monotonic() + 5.0
+        deadline = monotonic() + GONE_S
         while monotonic() < deadline and any(pid_exists(pid) for pid in tree):
             sleep(0.05)
         assert not any(pid_exists(pid) for pid in tree), f"orphaned Chrome survived: {tree}"
@@ -327,87 +332,156 @@ def test_chrome_tree_does_not_survive_an_abrupt_kill_of_its_owning_process(
         for pid in _chrome_tree(proc.pid):
             with suppress(NoSuchProcess, AccessDenied):
                 Process(pid).kill()
+        # A killed owner removes nothing, so its profile is removed here.
+        for left in Path(gettempdir()).glob(f"onyxweb-{proc.pid}-*"):
+            rmtree(left, ignore_errors=True)
 
 
-# Client kwargs for a stub Chrome that exits before it is ready -> what the error must carry
-# (`says`) and must not (`silent`). Chrome's stderr may not survive into the error (chromiumoxide
-# races its exit against reading it), so the hint rests on the early exit, not on the text.
-LAUNCH_FAILURES: dict[str, tuple[dict[str, Any], tuple[str, ...], tuple[str, ...]]] = {
-    "sandbox_on_names_the_fix": (
-        {},
-        ("sandbox=False", "ONYXWEB_CHROME__SANDBOX", "Docker", "BBOT"),
-        (),
+@dataclass(frozen=True)
+class Place:
+    """Where a stub Chrome sits, the knobs that look for it, and what its failed launch says."""
+
+    stage: Literal["explicit arg", "bundled", "PATH"]  # as the resolver's log names it
+    knobs: Knobs = field(default_factory=dict)
+    says: tuple[str, ...] = ()
+    silent: tuple[str, ...] = ()
+
+
+# The stub exits at once, so a Chrome that was found fails to launch, and is not "not found".
+# Chrome's stderr may not reach the error, so the sandbox hint rests on the early exit.
+PLACES: Final[dict[str, Place]] = {
+    "explicit_names_the_sandbox_fix": Place(
+        "explicit arg", says=("sandbox=False", "ONYXWEB_CHROME__SANDBOX", "Docker", "BBOT")
     ),
-    # The hint would mislead once the sandbox is already off.
-    "sandbox_off_does_not_blame_it": ({"sandbox": False}, (), ("sandbox=False",)),
+    # The hint would mislead with the sandbox already off.
+    "explicit_with_the_sandbox_off": Place(
+        "explicit arg", {"sandbox": False}, silent=("sandbox=False",)
+    ),
+    # A bundled stub sits where the downloader puts that engine's build.
+    "bundled_shell": Place("bundled"),
+    "bundled_full": Place("bundled", {"engine": "full"}),
+    "on_path": Place("PATH"),
 }
+_LAUNCH: Final[str] = (
+    "import json, sys, onyxweb\n"
+    "try:\n"
+    "    onyxweb.Client(launch_timeout_ms=5000, **json.loads(sys.argv[1]))\n"
+    "except (onyxweb.OnyxwebError, TimeoutError) as error:\n"
+    "    print(error)\n"
+    "else:\n"
+    "    print('launched')\n"
+)
 
 
-@pytest.mark.parametrize("name", list(LAUNCH_FAILURES))
-def test_a_chrome_that_dies_at_launch_is_explained(tmp_path: Path, name: str) -> None:
-    """A Chrome that exits before it is ready fails the launch, and the error names the sandbox fix.
+@pytest.mark.parametrize("name", list(PLACES))
+def test_resolver(tmp_path: Path, name: str) -> None:
+    """The resolver finds a Chrome where one is, at that place's stage, and explains its exit.
 
-    New test: nothing else launches a Chrome that dies at startup and reads what it said.
+    The launch runs in a process of its own, with the resolver's log on: the log names the
+    stage and the binary. A system Chrome is found before ``PATH`` is searched.
     """
-    kwargs, says, silent = LAUNCH_FAILURES[name]
-    stub = tmp_path / "dies.sh"
-    stub.write_text("#!/bin/sh\necho 'No usable sandbox!' >&2\nexit 1\n")
-    stub.chmod(0o755)
-    with pytest.raises(OnyxwebError) as exc:
-        Client(chrome_path=str(stub), launch_timeout_ms=5000, **kwargs)
-    for fragment in says:
-        assert fragment in str(exc.value), str(exc.value)
-    for fragment in silent:
-        assert fragment not in str(exc.value), str(exc.value)
-
-
-def test_chrome_found_only_on_path_is_resolved(tmp_path: Path) -> None:
-    """The last resolution stage: a Chrome present only on ``PATH`` is found on every OS.
-
-    An instantly-exiting stub stands in, so a found Chrome fails to launch rather than
-    "not found". Skips where a system Chrome shadows ``PATH``. New test — nothing else
-    reaches this stage, which needs no bundled Chrome.
-    """
+    place = PLACES[name]
     windows = sys.platform == "win32"
     exits_at_once = which("hostname" if windows else "true")
     assert exits_at_once, "no stub binary to copy"
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    copy(exits_at_once, bin_dir / ("chrome.exe" if windows else "chrome"))
-    probe = (
-        "import onyxweb\n"
-        "try:\n"
-            "    onyxweb.Client(launch_timeout_ms=5000)\n"
-            "except (onyxweb.OnyxwebError, TimeoutError) as e:\n"
-        "    print(e)\n"
-        "else:\n"
-        "    print('launched')\n"
-    )
-    env = {
-        **environ,
-        "ONYXWEB_PKG_DIR": str(tmp_path / "no-bundle"),
-        "PATH": str(bin_dir) + pathsep + environ["PATH"],
-    }
-    out = run(
-        [sys.executable, "-c", probe],
+    knobs, env = dict(place.knobs), {**environ, "ONYXWEB_LOG": "debug"}
+    if place.stage == "explicit arg":
+        stub = tmp_path / ("chrome.exe" if windows else "chrome")
+        knobs["chrome_path"] = str(stub)
+    elif place.stage == "bundled":
+        key = dl.current_platform_key()
+        if key not in dl.CFT_PLATFORM:
+            pytest.skip("no downloadable build for this platform")
+        _, binary, sub = dl._engine_download(  # noqa: SLF001  # the downloader's own layout
+            knobs.get("engine", "shell"), dl.CFT_PLATFORM[key]
+        )
+        stub = tmp_path / "_binaries" / key / sub / binary
+        env["ONYXWEB_PKG_DIR"] = str(tmp_path)
+    else:
+        stub = tmp_path / "bin" / ("chrome.exe" if windows else "chrome")
+        env["ONYXWEB_PKG_DIR"] = str(tmp_path)
+        env["PATH"] = str(stub.parent) + pathsep + environ["PATH"]
+    stub.parent.mkdir(parents=True, exist_ok=True)
+    copy(exits_at_once, stub)
+    out = run_process(  # noqa: S603  # fixed argv: the interpreter, a constant and the case's knobs
+        [sys.executable, "-c", _LAUNCH, dumps(knobs)],
+        check=False,
         env=env,
         capture_output=True,
         text=True,
         timeout=60,
     )
-    said = out.stdout.strip()
+    said, log = out.stdout.strip(), out.stderr.replace("\\", "/")
+    if place.stage == "PATH" and "resolved from system" in log:
+        pytest.skip("a system Chrome is found before PATH is searched")
+    assert f"resolved from {place.stage}: {stub.as_posix()}" in log, out.stderr
     assert said, out.stderr
-    if said == "launched":
-        pytest.skip("a system Chrome shadows PATH")
-    assert "not found" not in said.lower(), f"PATH was not searched: {said}"
+    assert said != "launched", out.stderr
+    for fragment in place.says:
+        assert fragment in said, said
+    for fragment in place.silent:
+        assert fragment not in said, said
 
 
-_PLATFORM = "linux_x86_64"
-_SHELL_ZIP_BASE = "chrome-headless-shell-linux64"
+@dataclass(frozen=True)
+class Call:
+    """An install call, and the downloads it must ask for."""
+
+    make: Callable[[Path], object]  # given the temp dir: the call's result, or its coroutine
+    asks: tuple[tuple[Engine, bool], ...]  # engine and force of each download, in order
+    dest: Literal["tmp", "default"] = "tmp"  # "default" is the package's own `_binaries`
+    env: dict[str, str] = field(default_factory=dict)
+    code: bool = False  # it returns an exit code, not the binary's path
+    off_thread: bool = False  # the download runs off the caller's thread
 
 
-def _fake_download_for(record: dict[str, object]) -> Callable[..., Path]:
-    def fake(
+CALLS: Final[dict[str, Call]] = {
+    "ensure_dest_as_path": Call(
+        lambda tmp: ensure_chrome(dest=tmp, engine="shell"), (("shell", False),)
+    ),
+    "ensure_dest_as_str": Call(lambda tmp: ensure_chrome(dest=str(tmp)), (("shell", False),)),
+    "ensure_default_dest": Call(lambda _tmp: ensure_chrome(), (("shell", False),), dest="default"),
+    "ensure_force": Call(lambda tmp: ensure_chrome(dest=tmp, force=True), (("shell", True),)),
+    "ensure_full": Call(lambda tmp: ensure_chrome(dest=tmp, engine="full"), (("full", False),)),
+    # The awaited form keeps the event loop free: its download runs on another thread.
+    "aensure": Call(
+        lambda tmp: aensure_chrome(dest=tmp, engine="full"), (("full", False),), off_thread=True
+    ),
+    # `install_chrome` is behind `onyxweb --install`: every engine, unless 1 is named.
+    "install_every_engine": Call(
+        lambda tmp: dl.install_chrome(dest=tmp), (("shell", False), ("full", False)), code=True
+    ),
+    "install_the_shell": Call(
+        lambda tmp: dl.install_chrome(dest=tmp, engine="shell"), (("shell", False),), code=True
+    ),
+    "install_full": Call(
+        lambda tmp: dl.install_chrome(dest=tmp, engine="full"), (("full", False),), code=True
+    ),
+    # The configured engine picks what `Client()` drives, not what a setup step leaves out.
+    "install_with_an_engine_configured": Call(
+        lambda tmp: dl.install_chrome(dest=tmp),
+        (("shell", False), ("full", False)),
+        env={"ONYXWEB_CHROME__ENGINE": "full"},
+        code=True,
+    ),
+    "install_force": Call(
+        lambda tmp: dl.install_chrome(dest=tmp, force=True),
+        (("shell", True), ("full", True)),
+        code=True,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(CALLS))
+def test_install_arguments(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
+    """An install call asks the downloader for what its arguments say, and returns its answer."""
+    call = CALLS[name]
+    monkeypatch.delenv("ONYXWEB_CHROME__ENGINE", raising=False)  # the default engine reads it
+    for key, value in call.env.items():
+        monkeypatch.setenv(key, value)
+    caller, asked = current_thread(), []
+
+    def download_for(
         internal_key: str,
         *,
         engine: str,
@@ -415,245 +489,145 @@ def _fake_download_for(record: dict[str, object]) -> Callable[..., Path]:
         force: bool = False,
         verbose: bool = True,
     ) -> Path:
-        record.update(internal_key=internal_key, engine=engine, dest_root=dest_root, force=force)
-        cast(list[str], record.setdefault("engines", [])).append(engine)
-        record["thread"] = current_thread()
-        return dest_root / internal_key / "chrome-headless-shell"
+        asked.append((engine, dest_root, force, current_thread() is not caller))
+        return dest_root / internal_key / engine
 
-    return fake
-
-
-# ensure_chrome kwargs (given tmp_path) -> what download_for must receive.
-# dest_root "tmp" is tmp_path resolved; "default" is the package _binaries dir.
-ENSURE_ARGS: dict[str, tuple[Callable[[Path], dict[str, Any]], str, str, bool]] = {
-    "dest_as_path": (lambda tmp: {"dest": tmp, "engine": "shell"}, "shell", "tmp", False),
-    "dest_as_str": (lambda tmp: {"dest": str(tmp)}, "shell", "tmp", False),
-    "default_dest": (lambda tmp: {}, "shell", "default", False),
-    "force": (lambda tmp: {"dest": tmp, "force": True}, "shell", "tmp", True),
-    "full_engine": (lambda tmp: {"dest": tmp, "engine": "full"}, "full", "tmp", False),
-}
+    monkeypatch.setattr(dl, "download_for", download_for)
+    got = _now(call.make(tmp_path))
+    dest = tmp_path.resolve() if call.dest == "tmp" else dl.default_dest_dir().resolve()
+    assert asked == [(engine, dest, force, call.off_thread) for engine, force in call.asks]
+    assert got == (0 if call.code else dest / dl.current_platform_key() / call.asks[-1][0])
 
 
-@pytest.mark.parametrize("name", list(ENSURE_ARGS))
-def test_ensure_chrome_passes_its_arguments(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
-) -> None:
-    kwargs, engine, dest, force = ENSURE_ARGS[name]
-    monkeypatch.delenv("ONYXWEB_CHROME__ENGINE", raising=False)  # the default engine reads it
-    rec: dict[str, object] = {}
-    monkeypatch.setattr(dl, "download_for", _fake_download_for(rec))
-    out = ensure_chrome(**kwargs(tmp_path))
-    dest_root = tmp_path.resolve() if dest == "tmp" else dl.default_dest_dir().resolve()
-    assert (rec["engine"], rec["dest_root"], rec["force"]) == (engine, dest_root, force)
-    assert out == dest_root / dl.current_platform_key() / "chrome-headless-shell"
-
-
-# install_chrome kwargs, and the environment it runs in -> the engines download_for is asked for.
-INSTALL_ARGS: dict[str, tuple[dict[str, Any], dict[str, str], list[str]]] = {
-    "every_engine_by_default": ({}, {}, ["shell", "full"]),
-    "the_shell_alone": ({"engine": "shell"}, {}, ["shell"]),
-    "full_alone": ({"engine": "full"}, {}, ["full"]),
-    # The configured engine picks what `Client()` drives, not what a setup step leaves out.
-    "a_configured_engine_does_not_narrow_it": (
-        {},
-        {"ONYXWEB_CHROME__ENGINE": "full"},
-        ["shell", "full"],
-    ),
-    "force_and_dest_reach_every_engine": ({"force": True}, {}, ["shell", "full"]),
-}
-
-
-@pytest.mark.parametrize("name", list(INSTALL_ARGS))
-def test_install_chrome_fetches_the_engines_asked_for(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
-) -> None:
-    """``install_chrome`` (behind ``onyxweb --install``) leaves every engine installed unless one
-    is named, so the server's full Chrome needs no second command.
-
-    New test: ``ENSURE_ARGS`` checks the one-engine ``ensure_chrome``, and this is the entry point
-    that fetches several.
-    """
-    kwargs, env, engines = INSTALL_ARGS[name]
-    monkeypatch.delenv("ONYXWEB_CHROME__ENGINE", raising=False)
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-    rec: dict[str, object] = {}
-    monkeypatch.setattr(dl, "download_for", _fake_download_for(rec))
-    assert dl.install_chrome(dest=tmp_path, **kwargs) == 0
-    assert rec["engines"] == engines
-    assert rec["force"] is kwargs.get("force", False)
-    assert rec["dest_root"] == tmp_path.resolve()
-
-
-async def test_aensure_chrome_offloads_and_returns_path(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    rec: dict[str, object] = {}
-    monkeypatch.setattr(dl, "download_for", _fake_download_for(rec))
-    out = await aensure_chrome(dest=tmp_path, engine="full")
-    assert isinstance(out, Path)
-    assert rec["engine"] == "full"
-    # asyncio.to_thread ran the blocking download off the event-loop thread.
-    assert rec["thread"] is not current_thread()
-
-
-class _FakeResp:
-    """Minimal urlopen stand-in: a context manager yielding fixed zip bytes."""
-
-    def __init__(self, data: bytes) -> None:
-        self._data = data
-        self.headers: dict[str, str] = {"Content-Length": str(len(data))}
-        self._pos = 0
-
-    def read(self, n: int = -1) -> bytes:
-        end = self._pos + n if n and n > 0 else len(self._data)
-        chunk = self._data[self._pos : end]
-        self._pos += len(chunk)
-        return chunk
-
-    def __enter__(self) -> _FakeResp:
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        return None
-
-
-def _zip_bytes(members: dict[str, bytes]) -> bytes:
-    buf = BytesIO()
-    with ZipFile(buf, "w") as z:
+def _archive(members: dict[str, bytes]) -> bytes:
+    """Give a zip archive holding these members."""
+    held = BytesIO()
+    with ZipFile(held, "w") as archive:
         for name, data in members.items():
-            z.writestr(name, data)
-    return buf.getvalue()
+            archive.writestr(name, data)
+    return held.getvalue()
 
 
-def _serve(data: bytes, record: dict[str, object] | None = None) -> Callable[..., _FakeResp]:
-    def fake(url: str, timeout: float | None = None) -> _FakeResp:
-        if record is not None:
-            record["url"], record["timeout"] = url, timeout
-        return _FakeResp(data)
-
-    return fake
-
-
-def _refuse(url: str, timeout: float | None = None) -> _FakeResp:
+def _refuse(_zip_base: str, _binary: str) -> bytes:
     raise URLError("name resolution failed")
 
 
-# Platform key, urlopen stand-in, message fragment. Every row also has a prior install.
-INSTALL_FAILURES: dict[str, tuple[str, Callable[..., _FakeResp], str]] = {
-    # A URLError is an OSError; a host app should catch one onyxweb type, not urllib's.
-    "network_error": (_PLATFORM, _refuse, "failed to install"),
-    "corrupt_archive": (_PLATFORM, _serve(b"this is not a zip"), "failed to install"),
-    "zip_slip_member": (
-        _PLATFORM,
-        _serve(_zip_bytes({f"{_SHELL_ZIP_BASE}/../../evil": b"pwned"})),
-        "unsafe path",
+PLATFORM: Final[str] = "linux_x86_64"
+BUILD: Final[dict[str, bytes]] = {"icudtl.dat": b"ICU"}  # a build's files beside its binary
+# What the origin answers, given the archive's top directory and the binary's name in it.
+SERVES: Final[dict[str, Callable[[str, str], bytes]]] = {
+    "build": lambda base, binary: _archive(
+        {f"{base}/{name}": data for name, data in {binary: b"NEW", **BUILD}.items()}
     ),
-    # Chrome for Testing publishes no linux-arm64 build; say what to do instead.
-    "unsupported_platform": ("linux_aarch64", _refuse, "linux-arm64"),
+    "nothing": _refuse,
+    "garbage": lambda _base, _binary: b"this is not a zip",
+    "escape": lambda base, _binary: _archive({f"{base}/../../evil": b"pwned"}),
 }
 
 
-@pytest.mark.parametrize("name", list(INSTALL_FAILURES))
-def test_install_failure_is_contained(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
-) -> None:
-    platform, urlopen, says = INSTALL_FAILURES[name]
-    prior = tmp_path / platform / "chrome-headless-shell"
-    prior.parent.mkdir(parents=True)
-    prior.write_bytes(b"PRIOR")
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
-    with pytest.raises(OnyxwebDownloadError, match=says) as exc:
-        dl.download_for(platform, engine="shell", dest_root=tmp_path, force=True, verbose=False)
-    assert isinstance(exc.value, OnyxwebError) and isinstance(exc.value, RuntimeError)
-    assert prior.read_bytes() == b"PRIOR", "a failed install damaged the prior one"
+@dataclass(frozen=True)
+class Install:
+    """What is installed before, what the origin serves, and how the install must fail."""
+
+    engine: Engine = "shell"
+    binary: bytes | None = b"OLD"  # None is nothing installed
+    marker: str | None = dl.CHROME_VERSION  # the version the install recorded, or nothing
+    force: bool = False
+    serves: Literal["build", "nothing", "garbage", "escape"] = "build"
+    fails: str = ""  # what the error says, for an install that must fail
+    platform: str = PLATFORM
 
 
-def test_install_extracts_with_a_timeout_and_keeps_the_other_engine(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """A forced shell install bounds its socket and leaves a full Chrome beside it intact.
+INSTALLS: Final[dict[str, Install]] = {
+    "nothing_installed": Install(binary=None, marker=None),
+    "the_pinned_build": Install(),
+    "an_older_build": Install(marker="1.0.0.0"),
+    "a_build_that_recorded_nothing": Install(marker=None),
+    "the_pinned_build_forced": Install(force=True),
+    "an_empty_binary": Install(binary=b""),
+    # The full engine keeps its binary and its marker in `full/`.
+    "full_an_older_build": Install("full", marker="1.0.0.0"),
+    "full_the_pinned_build": Install("full"),
+    # A URLError is an OSError; a host app catches 1 onyxweb type, not urllib's.
+    "the_network_fails": Install(force=True, serves="nothing", fails="failed to install"),
+    "a_corrupt_archive": Install(force=True, serves="garbage", fails="failed to install"),
+    "a_member_that_escapes": Install(force=True, serves="escape", fails="unsafe path"),
+    # Chrome for Testing publishes no linux-arm64 build; the error says what to do instead.
+    "a_platform_with_no_build": Install(
+        force=True, serves="nothing", fails="linux-arm64", platform="linux_aarch64"
+    ),
+}
 
-    Both engines share the platform dir (full lives in ``full/``), and an install used
-    to wipe it; a download without a socket timeout could hang forever. The bundled
-    ``wrapper/`` subdir must survive too: this sweep once deleted a flat-placed wrapper.
+
+def _tree(root: Path) -> dict[str, bytes]:
+    """Give every file under a directory, by its path from there."""
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("name", list(INSTALLS))
+def test_install(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
+    """An install leaves the pinned build whole or changes nothing, and keeps what is not its own.
+
+    A build is kept only when its binary holds bytes, it recorded the pinned version and the
+    install is not forced. Every other install downloads, with a socket timeout, and leaves
+    the served build and nothing of the one before. A failed install changes no file. The other
+    engine's build and the bundled wrapper sit in the same platform directory, and survive.
+    No install leaves a directory of its own beside the platform's.
     """
-    full_chrome = tmp_path / _PLATFORM / "full" / "chrome"
-    full_chrome.parent.mkdir(parents=True)
-    full_chrome.write_bytes(b"FULL_CHROME")
-    wrapper = tmp_path / _PLATFORM / "wrapper" / "onyxweb_wrapper"
-    wrapper.parent.mkdir(parents=True)
-    wrapper.write_bytes(b"WRAPPER")
-    rec: dict[str, object] = {}
-    archive = _zip_bytes(
-        {
-            f"{_SHELL_ZIP_BASE}/chrome-headless-shell": b"SHELL",
-            f"{_SHELL_ZIP_BASE}/icudtl.dat": b"ICU",
-        }
+    install = INSTALLS[name]
+    zip_base, binary, sub = dl._engine_download(  # noqa: SLF001  # the downloader's own layout
+        install.engine, "linux64"
     )
-    monkeypatch.setattr(urllib.request, "urlopen", _serve(archive, rec))
-    out = dl.download_for(_PLATFORM, engine="shell", dest_root=tmp_path, force=True, verbose=False)
-    assert rec["timeout"] == dl.DOWNLOAD_TIMEOUT_S
-    assert out == tmp_path / _PLATFORM / "chrome-headless-shell"
-    assert out.read_bytes() == b"SHELL"
-    assert (tmp_path / _PLATFORM / "icudtl.dat").read_bytes() == b"ICU"
-    assert full_chrome.read_bytes() == b"FULL_CHROME"
-    assert wrapper.read_bytes() == b"WRAPPER"
+    other = dl._engine_download(  # noqa: SLF001  # the other engine's layout
+        "full" if install.engine == "shell" else "shell", "linux64"
+    )
+    home = tmp_path / install.platform
+    own = (sub + "/") if sub else ""
+    foreign = {"wrapper/onyxweb_wrapper": b"WRAPPER", Path(other[2], other[1]).as_posix(): b"OTHER"}
+    before = dict(foreign)
+    if install.binary is not None:
+        before |= {own + binary: install.binary, own + "old.pak": b"STALE"}
+    if install.marker is not None:
+        before[own + dl.VERSION_MARKER] = install.marker.encode()
+    for path, data in before.items():
+        (home / path).parent.mkdir(parents=True, exist_ok=True)
+        (home / path).write_bytes(data)
+    timeouts: list[float | None] = []
+
+    def urlopen(url: str, timeout: float | None = None) -> addinfourl:
+        timeouts.append(timeout)
+        return addinfourl(BytesIO(SERVES[install.serves](zip_base, binary)), Message(), url)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+    def download() -> Path:
+        return dl.download_for(
+            install.platform,
+            engine=install.engine,
+            dest_root=tmp_path,
+            force=install.force,
+            verbose=False,
+        )
+
+    kept = bool(install.binary) and install.marker == dl.CHROME_VERSION and not install.force
+    after = before
+    if install.fails:
+        with pytest.raises(OnyxwebDownloadError, match=install.fails) as caught:
+            download()
+        assert isinstance(caught.value, OnyxwebError)
+        assert isinstance(caught.value, RuntimeError)
+    else:
+        assert download() == home / sub / binary
+        assert timeouts == ([] if kept else [dl.DOWNLOAD_TIMEOUT_S])
+    if not kept and not install.fails:
+        served = {binary: b"NEW", **BUILD, dl.VERSION_MARKER: dl.CHROME_VERSION.encode()}
+        after = foreign | {own + path: data for path, data in served.items()}
+    assert _tree(home) == after
+    assert [entry.name for entry in tmp_path.iterdir()] == [install.platform]
 
 
-# engine, what is installed (binary, marker), force -> is a download made, and the binary after.
-# A marker is the version an install recorded; None is an install that recorded nothing.
-REFRESH: dict[str, tuple[str, bytes | None, str | None, bool, bool, bytes]] = {
-    "nothing_installed": ("shell", None, None, False, True, b"NEW"),
-    "the_pinned_build_is_kept": ("shell", b"OLD", dl.CHROME_VERSION, False, False, b"OLD"),
-    "an_older_build_is_replaced": ("shell", b"OLD", "1.0.0.0", False, True, b"NEW"),
-    "an_install_that_recorded_nothing_is_replaced": ("shell", b"OLD", None, False, True, b"NEW"),
-    "force_replaces_the_pinned_build": ("shell", b"OLD", dl.CHROME_VERSION, True, True, b"NEW"),
-    "an_empty_binary_is_replaced": ("shell", b"", dl.CHROME_VERSION, False, True, b"NEW"),
-    "the_full_engine_is_judged_by_its_own_marker": ("full", b"OLD", "1.0.0.0", False, True, b"NEW"),
-    "the_full_engine_keeps_the_pinned_build": (
-        "full",
-        b"OLD",
-        dl.CHROME_VERSION,
-        False,
-        False,
-        b"OLD",
-    ),
-}
-
-
-@pytest.mark.parametrize("name", list(REFRESH))
-def test_install_replaces_a_chrome_that_is_not_the_pinned_one(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
-) -> None:
-    """An install is skipped only when its recorded version is the pinned one, so upgrading
-    onyxweb refreshes Chrome by itself instead of leaving the old build in place.
-
-    New test: ``INSTALL_FAILURES`` shows what a failed download leaves behind, and this shows
-    what a successful one replaces. The full engine keeps its binary and marker in ``full/``.
-    """
-    engine, before, marker, force, downloads, after = REFRESH[name]
-    zip_base, binary_name, sub = dl._engine_download(engine, "linux64")
-    engine_dir = tmp_path / _PLATFORM / sub
-    binary = engine_dir / binary_name
-    if before is not None:
-        engine_dir.mkdir(parents=True)
-        binary.write_bytes(before)
-    if marker is not None:
-        (engine_dir / dl.VERSION_MARKER).write_text(marker)
-    rec: dict[str, object] = {}
-    archive = _zip_bytes({f"{zip_base}/{binary_name}": b"NEW"})
-    monkeypatch.setattr(urllib.request, "urlopen", _serve(archive, rec))
-    out = dl.download_for(_PLATFORM, engine=engine, dest_root=tmp_path, force=force, verbose=False)
-    assert out == binary
-    assert ("url" in rec) is downloads, "downloaded when it should have kept the build"
-    assert binary.read_bytes() == after
-    assert (engine_dir / dl.VERSION_MARKER).read_text() == dl.CHROME_VERSION
-
-
-def test_download_engine_specs() -> None:
-    """The downloader's per-engine layout must match the Rust resolver — full
-    puts the binary in a ``full/chrome`` subdir; shell keeps it flat."""
+def test_engine_layout() -> None:
+    """The downloader's layout for each engine is the one the Rust resolver looks in."""
     assert dl._engine_download("full", "linux64") == ("chrome-linux64", "chrome", "full")
     assert dl._engine_download("shell", "linux64") == (
         "chrome-headless-shell-linux64",

@@ -1,0 +1,32 @@
+[
+ {
+  "console": [
+   [
+    "error",
+    "CLICKED_b1"
+   ],
+   [
+    "error",
+    "JS_URL_a1"
+   ]
+  ],
+  "errors": [
+   "CLICKED_b1",
+   "JS_URL_a1"
+  ],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body><button onclick=\"console.error('CLICKED_b1')\">b1</button><a href=\"javascript:console.error('JS_URL_a1')\">a1</a></body></html>",
+  "post_load_results": [
+   null
+  ],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

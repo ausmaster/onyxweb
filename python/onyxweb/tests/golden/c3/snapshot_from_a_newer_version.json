@@ -1,0 +1,4 @@
+{
+ "message": "{tmp}/bad.json is snapshot version 99, but this onyxweb reads version 1; upgrade onyxweb, or write one with RenderResult.save() again.",
+ "raised": "ValueError"
+}

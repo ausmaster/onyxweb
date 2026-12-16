@@ -1,0 +1,25 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {
+     "format": "webp"
+    }
+   ],
+   "engine": "full",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": {
+    "image": "webp"
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 200,
+   "type": "image/webp"
+  }
+ ],
+ "then": 200
+}

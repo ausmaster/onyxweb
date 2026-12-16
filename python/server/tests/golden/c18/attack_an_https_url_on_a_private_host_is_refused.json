@@ -1,0 +1,7 @@
+{
+ "code": "refused_url",
+ "failure": "RefusedUrl",
+ "kind": null,
+ "message": "fetching 127.0.0.2/ led the browser to a private or internal address; only public addresses are fetched.",
+ "served": []
+}

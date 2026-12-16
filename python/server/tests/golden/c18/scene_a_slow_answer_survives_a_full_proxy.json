@@ -1,0 +1,8 @@
+[
+ "asking answered: HTTP/1.1 200 Connection Established",
+ "idle answered: HTTP/1.1 200 Connection Established",
+ "turned answered: HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 162\r\nX-Onyxweb-Egress: full\r\nConnection: close",
+ "asking replied: b'a question'",
+ "idle echoes: b'ping'",
+ "held 2, waiting 0, evicted 0, turned away 1, refused 0, dialled 2, floor 30 s"
+]

@@ -1,0 +1,4 @@
+{
+ "message": "'about:blank': only http and https URLs are fetched; pass a public URL.",
+ "refused": "refused_url"
+}

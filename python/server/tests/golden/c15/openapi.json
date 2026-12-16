@@ -1,0 +1,81 @@
+{
+ "browsers": [],
+ "responses": [
+  {
+   "body": {
+    "/batch": {
+     "extra": false,
+     "fields": [
+      "block_urls",
+      "bypass_anti_bot",
+      "engine",
+      "headers",
+      "select",
+      "session",
+      "timeout_ms",
+      "urls",
+      "wait_ms",
+      "wait_until"
+     ]
+    },
+    "/fetch": {
+     "extra": false,
+     "fields": [
+      "block_urls",
+      "bypass_anti_bot",
+      "engine",
+      "headers",
+      "select",
+      "session",
+      "timeout_ms",
+      "url",
+      "wait_ms",
+      "wait_until"
+     ]
+    },
+    "/fetch_all": {
+     "extra": false,
+     "fields": [
+      "block_urls",
+      "bypass_anti_bot",
+      "engine",
+      "format",
+      "full_page",
+      "headers",
+      "quality",
+      "timeout_ms",
+      "url",
+      "wait_ms",
+      "wait_until"
+     ]
+    },
+    "/screenshot": {
+     "extra": false,
+     "fields": [
+      "engine",
+      "format",
+      "full_page",
+      "headers",
+      "quality",
+      "timeout_ms",
+      "url",
+      "viewport",
+      "wait_ms",
+      "wait_until"
+     ]
+    },
+    "/session/close": {
+     "extra": false,
+     "fields": [
+      "session"
+     ]
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 200,
+   "type": "application/json"
+  }
+ ],
+ "then": null
+}
