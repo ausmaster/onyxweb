@@ -1,0 +1,8 @@
+[
+ "old answered: HTTP/1.1 200 Connection Established",
+ "pipes: 2",
+ "pipes as the place is handed on: 0",
+ "newcomer answered: HTTP/1.1 200 Connection Established",
+ "old rest: b''",
+ "held 1, waiting 0, evicted 1, turned away 0, refused 0, dialled 2, floor 0.3 s"
+]

@@ -1,0 +1,7 @@
+{
+ "log": [
+  "DEBUG 256 egress places: 800 open files needed, soft limit 1024, hard limit 1024"
+ ],
+ "places": 256,
+ "raised": []
+}

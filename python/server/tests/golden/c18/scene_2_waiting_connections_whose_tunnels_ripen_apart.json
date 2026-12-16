@@ -1,0 +1,12 @@
+[
+ "early answered: HTTP/1.1 200 Connection Established",
+ "late answered: HTTP/1.1 200 Connection Established",
+ "late echoes: b'ping'",
+ "first answered: HTTP/1.1 200 Connection Established",
+ "second answered: HTTP/1.1 200 Connection Established",
+ "early rest: b''",
+ "late rest: b''",
+ "first echoes: b'ping'",
+ "second echoes: b'ping'",
+ "held 2, waiting 0, evicted 2, turned away 0, refused 0, dialled 4, floor 0.6 s"
+]

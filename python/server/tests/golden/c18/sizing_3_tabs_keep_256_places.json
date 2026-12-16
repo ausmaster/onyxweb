@@ -1,0 +1,13 @@
+{
+ "log": [
+  "DEBUG 256 egress places: 864 open files needed, soft limit 863, hard limit 4096",
+  "INFO raised the open-file limit from 863 to 864 for 256 egress places"
+ ],
+ "places": 256,
+ "raised": [
+  [
+   864,
+   4096
+  ]
+ ]
+}
