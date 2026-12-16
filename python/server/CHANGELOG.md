@@ -4,6 +4,11 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Security
+- A refused URL's message names the URL without its `user:pass@`. Before, a refusal repeated
+  the password to the caller, in the HTTP body and the MCP tool's text. The log already left
+  it out.
+
 ## [0.2.0] - 2026-12-13
 
 ### Changed
