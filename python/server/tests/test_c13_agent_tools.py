@@ -286,6 +286,8 @@ def _stored(text: str, site: dict[str, str]) -> str:
     text = text.replace(site["refused"].rstrip("/"), "{refused}").replace(origin, "{origin}")
     text = text.replace(origin.split("//", 1)[1], "{host}")  # a URL shown without its scheme
     text = sub(r"\b\d+[sm] ago\b", "{age} ago", text)  # how long a page has been held
+    # A real screenshot's size depends on the platform's fonts and rendering.
+    text = sub(r"\b(image|screenshot) is \d+ bytes\b", r"\1 is {size} bytes", text)
     ids = [i for i in dict.fromkeys(PAGE_ID.findall(text)) if i != "p0000000000"]  # 0s: input's
     for n, page_id in enumerate(ids, 1):
         text = text.replace(page_id, f"{{id{n}}}")
