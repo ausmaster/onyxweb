@@ -44,6 +44,7 @@ from sys import executable
 from tempfile import TemporaryDirectory, gettempdir
 from threading import Lock, Thread
 from typing import Any, Final
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 import pytest
@@ -585,6 +586,7 @@ class Probe:
     console: list[str]
     wire: Headers  # headers of the page request
     hits: Counter[str]  # requests per path during the fetch
+    referers: dict[str, str | None]  # the Referer each path's last request carried
 
 
 def _read(r: RenderResult, server: HTTPServer, seen: int, path: str) -> Probe:
@@ -596,6 +598,7 @@ def _read(r: RenderResult, server: HTTPServer, seen: int, path: str) -> Probe:
         console=[m.text for m in r.console_messages],
         wire=page.headers,
         hits=Counter(req.path for req in requests),
+        referers={req.path: req.headers.get("Referer") for req in requests},
     )
 
 
@@ -756,6 +759,12 @@ FETCHES: Final[dict[str, Fetch]] = {
     ),
     "referer_from_the_client": Fetch(
         {"extra_headers": {"Referer": "http://foo.bar/base"}}, {}, _referer
+    ),
+    # Only the navigation carries it. The page's own image names the page, as in any browser.
+    "referer_from_the_client_and_the_page_s_image": Fetch(
+        {"extra_headers": {"Referer": "http://foo.bar/base"}},
+        {},
+        lambda p: [_referer(p), urlsplit(p.referers["/beacon/free.png"] or "").hostname],
     ),
     # The DOMContentLoaded race must keep the navigate referrer.
     "referer_with_domcontentloaded": Fetch(
