@@ -20,12 +20,11 @@ from typing import Final, Literal
 
 import pytest
 from conftest import ClientFor, Engine, Knobs, check_stored
-from onyxweb import Click, Client, FetchConfig, FetchResult, OnyxwebError, RenderResult
+from onyxweb import Click, Client, FetchConfig, OnyxwebError, RenderResult
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
 
-Call = Literal["fetch", "screenshot", "fetch_all", "batch_html", "batch_png", "batch_both"]
-Capture = Literal["html", "png", "both"]
+Call = Literal["fetch", "screenshot", "fetch_all", "batch"]
 
 TIMEOUT_MS: Final[int] = 700  # the budget of a fetch that must time out
 SLACK_S: Final[float] = 0.3  # past the timeout, for the error path
@@ -33,21 +32,9 @@ FAST_S: Final[float] = 1.0  # a cause that fails before navigating, or a healthy
 SLOW_S: Final[float] = 3.0  # how long the slow page takes, far past TIMEOUT_MS
 STUCK_S: Final[float] = TIMEOUT_MS / 1000 + SLACK_S
 ENGINES: Final[tuple[Engine, ...]] = ("shell", "full")
-BATCHES: Final[dict[str, Capture]] = {
-    "batch_html": "html",
-    "batch_png": "png",
-    "batch_both": "both",
-}
-EVERY_CALL: Final[tuple[Call, ...]] = (
-    "fetch",
-    "screenshot",
-    "fetch_all",
-    "batch_html",
-    "batch_png",
-    "batch_both",
-)
-# What a batch gives for a URL that loads, by its capture.
-ITEM: Final[dict[str, type]] = {"html": RenderResult, "png": bytes, "both": FetchResult}
+# Each call has its own route to the engine. A batch's capture picks only a default timeout and
+# an item's type, so 1 capture stands for the 3 on a failure's path.
+EVERY_CALL: Final[tuple[Call, ...]] = ("fetch", "screenshot", "fetch_all", "batch")
 FACTS: Final[tuple[str, ...]] = ("kind", "url", "status_code")  # what a failure carries
 NO_HOST: Final[str] = "https://this-host-does-not-exist-onyxweb.invalid/"
 STATUSES: Final[tuple[int, ...]] = (404, 429, 503)  # error statuses an origin sends bodiless
@@ -197,11 +184,13 @@ def _named(text: str, places: dict[str, str]) -> str:
 
 def _made(client: Client, call: Call, url: str, knobs: Knobs, ok: str) -> object:
     """Make 1 call. A batch holds the URL between 2 that load, and gives its item or raises it."""
-    capture = BATCHES.get(call)
-    if capture is None:
+    if call != "batch":
         return getattr(client, call)(url, **knobs)
-    first, item, last = client.batch([ok, url, ok], capture=capture, config=FetchConfig(**knobs))
-    assert (type(first), type(last)) == (ITEM[capture], ITEM[capture])
+    try:
+        first, item, last = client.batch([ok, url, ok], config=FetchConfig(**knobs))
+    except (OnyxwebError, TimeoutError) as raised:  # a batch returns a failure, never raises it
+        raise AssertionError(f"the batch raised its item's failure: {raised!r}") from raised
+    assert (type(first), type(last)) == (RenderResult, RenderResult)
     if isinstance(item, BaseException):
         raise item
     return item
@@ -254,7 +243,7 @@ def test_failure(  # noqa: PLR0913, PLR0917  # pytest fixtures and parameters
         client.update_config(config=before)  # changes nothing when the input changed nothing
     error = caught.value
     # A batch also loads 2 pages on the same tab.
-    allowed = failure.within_s + (2 * FAST_S if call in BATCHES else 0.0)
+    allowed = failure.within_s + (2 * FAST_S if call == "batch" else 0.0)
     assert took < allowed, f"{call} failed after {took:.2f} s"
     began = perf_counter()
     assert "ok" in client.fetch(ok)
