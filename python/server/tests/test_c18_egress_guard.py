@@ -591,7 +591,7 @@ REQUESTS: Final[dict[str, Req]] = {
     "get_to_metadata": _to("169.254.169.254", connect=False),
     "get_to_a_name_that_resolves_private": _to("internal.test", connect=False),
     # A request that is not well formed gets an error, not a hang.
-    "garbage": Req("hello\r\n\r\n", allow="any"),
+    "garbage": Req("hello there you\r\n\r\n", allow="any"),  # 3 pieces, none of them HTTP/
     "a_request_line_of_two_parts": Req("GET /\r\n\r\n", allow="any"),
     "a_request_in_origin_form": Req("GET /path HTTP/1.1\r\nHost: x\r\n\r\n", allow="any"),
     "an_unsupported_scheme": Req("GET ftp://example.com/ HTTP/1.1\r\n\r\n", allow="any"),
@@ -1629,6 +1629,12 @@ ATTACKS: dict[str, Attack] = {
     ),
 }
 
+# A route names only a navigation the proxy stopped, so a page that loads meets no code of
+# its route's own. It runs through `fetch` alone; a navigation attack runs through each.
+ATTACK_ROUTES: Final[list[tuple[str, Op]]] = [
+    (name, op) for name, row in ATTACKS.items() for op in EVERY_OP if op == "fetch" or not row.page
+]
+
 
 async def _called(core: ServerCore, op: Op, url: str, options: FetchOptions) -> object:
     """Make 1 call on a core: its page, or its failure, which a batch gives in the URL's place."""
@@ -1659,8 +1665,7 @@ def _outcome(outcome: object) -> dict[str, object]:
     }
 
 
-@pytest.mark.parametrize("op", EVERY_OP)
-@pytest.mark.parametrize("name", list(ATTACKS))
+@pytest.mark.parametrize(("name", "op"), ATTACK_ROUTES)
 @limited_to(BROWSER_S)
 async def test_browser_attacks(  # noqa: PLR0913, PLR0917  # 4 fixtures, 2 parameters
     httpserver: HTTPServer,
@@ -1670,7 +1675,7 @@ async def test_browser_attacks(  # noqa: PLR0913, PLR0917  # 4 fixtures, 2 param
     name: str,
     op: Op,
 ) -> None:
-    """A page through each route never reaches the internal host, and ends as stored.
+    """A page never reaches the internal host through its routes, and ends as stored.
 
     The stored outcome holds the page or the failure, and the paths the public origin served.
     The proxy must have refused the attempt where the page aims inside, or the row proves nothing.
@@ -1970,14 +1975,14 @@ async def test_naming(
     check_stored("c18", f"naming_{name}", _masked(shown, ports))
 
 
-@pytest.mark.parametrize("op", ["fetch", "batch"])
 @limited_to(BROWSER_S)
-async def test_cancelled_fetch(httpserver: HTTPServer, op: Literal["fetch", "batch"]) -> None:
+async def test_cancelled_fetch(httpserver: HTTPServer) -> None:
     """A fetch cancelled while its connection waits at the proxy closes its set of verdicts.
 
     No other test fits: every other test awaits its fetch to the end. A caller that goes away
     cancels its fetch. The set the fetch opened would otherwise stay open for good, take every
-    verdict the proxy gives, and hold up to `VERDICT_MEMORY` of them.
+    verdict the proxy gives, and hold up to `VERDICT_MEMORY` of them. A batch closes its
+    set the same way, by the `with` that opened it, so 1 route stands for both.
     """
     httpserver.expect_request("/page").respond_with_data("<html><body>PAGE</body></html>")
     # By IP: `localhost` also resolves to ::1, which the test's allow rule refuses.
@@ -1990,9 +1995,7 @@ async def test_cancelled_fetch(httpserver: HTTPServer, op: Literal["fetch", "bat
     options = FetchOptions(engine="shell")
     try:
         await proxy.start()
-        fetching = create_task(
-            core.batch([url], options) if op == "batch" else core.fetch(url, options)
-        )
+        fetching = create_task(core.fetch(url, options))
         await wait_for(gate.arrived.wait(), 20)  # the fetch is at the proxy, and waits
         assert proxy.watching == 1, "the fetch opened no set, so this proves nothing"
         fetching.cancel()
