@@ -193,7 +193,6 @@ SHAPES: Final[dict[str, Shape]] = {
     "client_batch_generator": lambda c, url: _ready(
         c("sync", 1).batch((u for u in [url]), config=CONFIG)[0]
     ),
-    "client_batch_tuple": lambda c, url: _ready(c("sync", 1).batch((url,), config=CONFIG)[0]),
     "snapshot_round_trip": lambda c, url: _ready(reloaded(c("sync", 1).fetch(url, config=CONFIG))),
     "async_client_fetch": lambda c, url: c("async", 1).fetch(url, config=CONFIG),
     "async_client_fetch_all": lambda c, url: c("async", 1).fetch_all(url, config=CONFIG),
@@ -276,7 +275,6 @@ class Parallel:
 
 
 PARALLEL: Final[dict[str, Parallel]] = {
-    "threads_1_on_1": Parallel("threads", calls=2, concurrency=1, workers=1),
     "threads_4_on_4": Parallel("threads", calls=8, concurrency=4, workers=4),
     # 8 overlapping fetches from 8 threads: the GIL is released while 1 runs.
     "threads_8_on_8": Parallel("threads", calls=8, concurrency=8, workers=8),

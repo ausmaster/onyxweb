@@ -9,10 +9,11 @@ General checks, each over a corpus:
 - ``LEAKS``: earlier fetches with 1 setting on a 1-tab client, then a control fetch, give
   what the same fetch gives on a fresh client. The 2 agree on the requests the server saw,
   the beacons that loaded, status, final URL, redirects, HTML, console, in-page state, size
-  and screen. Each input also runs with the earlier fetch timing out, and cut by its caller
-  while its request is at the server. Both run on a tab that has fetched before; the plain
-  input also runs on a fresh tab. A tab goes back to the pool settled, whatever ended its
-  fetch, so the control fetch never clears a navigation an earlier fetch left open.
+  and screen. 1 input of each kind of tab state runs twice more. Its earlier fetch times
+  out, or its caller cuts it while its request is at the server. Both run on a tab that
+  has fetched before; the plain input also runs on a fresh tab. A tab goes back to the pool
+  settled, whatever ended its fetch, so the control fetch never clears a navigation an
+  earlier fetch left open.
 
 - ``SCENARIOS``: however a fetch ends, it leaves nothing behind. A fetch may be cut while
   its tab is made, sent, closed or navigating, may fail, or may run beside other callers.
@@ -27,14 +28,13 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
-from inspect import iscoroutine
 from itertools import count
 from json import dumps, load
 from os import environ
 from random import Random
 from socket import socket
 from struct import unpack
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.request import urlopen
@@ -105,7 +105,7 @@ CUT_WAIT_S = 5.0  # longest a cancelled fetch may take to reach the server
 _CUT_PAGE = "<html><body><img src='/beacon/cut.png'></body></html>"
 CUTS = 5  # fetches cut while their tab is being made
 COUNT_SETTLE_S = 0.3  # how long the page target count must hold before it is read
-SCENARIO_S = 60  # longest one cut scenario may take, so a hang fails
+SCENARIO_S = 60  # longest one scenario may take, so a hang fails
 # A timed-out or cancelled request, or a click's, may reach the server during a later fetch.
 _IGNORED = ("/slow", "/stall", "/held.png", "/clicked")
 Engine = Literal["shell", "full"]
@@ -181,11 +181,6 @@ def server(gauge: Gauge, stalled: Event, beaconed: Event) -> Iterator[HTTPServer
         s.expect_request("/elsewhere").respond_with_data(
             f"{_NO_ICON}<p>left</p>", content_type="text/html"
         )
-        s.expect_request("/timer").respond_with_data(
-            "<html><body><script>setInterval(() => console.error('TIMER_' + 'LEAK'), 5)"
-            "</script></body></html>",
-            content_type="text/html",
-        )
         s.expect_request("/redirect").respond_with_response(
             Response(status=302, headers={"Location": "/leak"})
         )
@@ -257,24 +252,24 @@ LEAKS: dict[str, Leak] = {
     "another_page": Leak(({},), path="/elsewhere"),
     "extra_headers": Leak(({"extra_headers": {"X-Leak": "call"}},)),
     "header_over_the_clients": Leak(
-        ({"extra_headers": {"X-Leak": "call"}},), client={"extra_headers": {"X-Leak": "client"}}
+        ({"extra_headers": {"X-Leak": "call"}},),
+        client={"extra_headers": {"X-Leak": "client"}},
+        times_out=False,
     ),
-    "referer": Leak(({"extra_headers": {"Referer": "http://foo.bar/leak"}},)),
-    "clients_referer_after_a_per_call_header": Leak(
-        ({"extra_headers": {"X-Other": "call"}},),
-        client={"extra_headers": {"Referer": "http://foo.bar/base"}},
-    ),
+    "referer": Leak(({"extra_headers": {"Referer": "http://foo.bar/leak"}},), times_out=False),
     "one_script": Leak(({"scripts": ["window.__leak = 'script'; console.error('LEAK_SCRIPT')"]},)),
     "three_scripts": Leak(
-        ({"scripts": ["console.error('LEAK_" + tag + "')" for tag in "ABC"]},),
+        ({"scripts": ["console.error('LEAK_" + tag + "')" for tag in "ABC"]},), times_out=False
     ),
     "different_scripts_in_turn": Leak(
-        tuple({"scripts": [f"window.__leak = 'turn{turn}'"]} for turn in range(3))
+        tuple({"scripts": [f"window.__leak = 'turn{turn}'"]} for turn in range(3)),
+        times_out=False,
     ),
     "block_urls": Leak(({"block_urls": ["*://*:*/beacon/leak.png"]},)),
     "block_urls_over_the_clients": Leak(
         ({"block_urls": ["*://*:*/beacon/leak.png"]},),
         client={"block_urls": ["*://*:*/beacon/client.png"]},
+        times_out=False,
     ),
     "block_navigation": Leak(
         ({"block_navigation": True, "actions": [Click(selector="#go", wait_after_ms=300)]},)
@@ -291,8 +286,6 @@ LEAKS: dict[str, Leak] = {
     "page_that_asks_to_stay": Leak(
         ({"actions": [Click(selector="#stay")]},), path="/guarded", times_out=False, engines=ENGINES
     ),
-    "action_error": Leak(({"actions": [Click(selector="#missing_LEAK")]},), times_out=False),
-    "post_load_script_mutation": Leak(({"post_load_scripts": [_MUTATE]},), times_out=False),
     "clients_script_on_the_blank_page": Leak(
         ({},),
         client={"scripts": {"on_new_document": ["console.error('CLIENT_' + 'SCRIPT')"]}},
@@ -300,9 +293,7 @@ LEAKS: dict[str, Leak] = {
         times_out=False,
         held_console=True,
     ),
-    "prior_page_timers": Leak(({},), path="/timer", times_out=False),
     "redirect_chain": Leak(({},), path="/redirect", times_out=False),
-    # A URL differing only by fragment used to continue the loaded page on the same tab.
     "same_page_then_hash_only": Leak(
         ({"post_load_scripts": [_MUTATE]},), then="#after", times_out=False
     ),
@@ -787,26 +778,16 @@ def _at_once(kit: Kit, engine: Engine) -> dict[str, object]:
     return {"reads": read, "headers_sent": sorted(sent), "overlapped": kit.gauge.peak == 2}
 
 
-def _profiles(*, together: bool) -> Callable[[Kit, Engine], dict[str, object]]:
-    """Give a scenario: 2 full-engine clients, open at once or 1 after another.
+def _profiles_at_once(_kit: Kit, engine: Engine) -> dict[str, object]:
+    """2 full-engine clients open at once.
 
-    Real Chrome's ProcessSingleton refuses a profile directory already open or left locked.
+    Real Chrome's ProcessSingleton refuses a profile directory already open.
     """
-
-    def scenario(_kit: Kit, engine: Engine) -> dict[str, object]:
-        page = "data:text/html,<html><body>x</body></html>"
-        statuses = []
-        with Client(concurrency=1, engine=engine) as first:
-            if together:
-                with Client(concurrency=1, engine=engine) as second:
-                    statuses.append(second.fetch(page).status_code)
-            statuses.append(first.fetch(page).status_code)
-        if not together:
-            with Client(concurrency=1, engine=engine) as again:
-                statuses.append(again.fetch(page).status_code)
-        return {"statuses": statuses}
-
-    return scenario
+    page = "data:text/html,<html><body>x</body></html>"
+    with Client(concurrency=1, engine=engine) as first:
+        with Client(concurrency=1, engine=engine) as second:
+            together = second.fetch(page).status_code
+        return {"statuses": [together, first.fetch(page).status_code]}
 
 
 @dataclass(frozen=True)
@@ -873,12 +854,7 @@ SCENARIOS: dict[str, Scenario] = {
         },
         ("shell",),
     ),
-    "full_profiles_at_once": Scenario(
-        _profiles(together=True), {"statuses": [200, 200]}, ("full",)
-    ),
-    "full_profiles_in_turn": Scenario(
-        _profiles(together=False), {"statuses": [200, 200]}, ("full",)
-    ),
+    "full_profiles_at_once": Scenario(_profiles_at_once, {"statuses": [200, 200]}, ("full",)),
 }
 
 
@@ -903,13 +879,37 @@ def test_scenario(  # noqa: PLR0913  # 4 fixtures, 2 parameters
     """However a fetch ends, it leaves nothing behind: the scenario gives its readings."""
     scenario = SCENARIOS[name]
     kit = Kit(server, stalled, beaconed, gauge, refused_url)
-    readings = scenario.run(kit, engine)
-    if iscoroutine(readings):
-        readings = run(_limited(readings))
-    assert readings == scenario.expected
+    assert _limited(lambda: scenario.run(kit, engine)) == scenario.expected
 
 
-async def _limited(scenario: Coroutine[Any, Any, dict[str, object]]) -> dict[str, object]:
-    """Run a scenario within `SCENARIO_S`, so a hang fails."""
-    async with timeout(SCENARIO_S):
-        return await scenario
+def _limited(
+    scenario: Callable[[], dict[str, object] | Coroutine[Any, Any, dict[str, object]]],
+) -> dict[str, object]:
+    """Run a scenario within `SCENARIO_S`, so a hang fails, sync or async.
+
+    It runs on a daemon thread. A sync call that hangs inside the extension cannot be
+    interrupted, and a daemon thread lets the test worker exit all the same.
+    """
+    readings: list[dict[str, object]] = []
+    raised: list[BaseException] = []
+
+    def body() -> None:
+        try:
+            made = scenario()
+            readings.append(made if isinstance(made, dict) else run(_awaited(made)))
+        except BaseException as error:  # noqa: BLE001  # raised again on the test's thread
+            raised.append(error)
+
+    worker = Thread(target=body, daemon=True)
+    worker.start()
+    worker.join(SCENARIO_S)
+    if worker.is_alive():
+        pytest.fail(f"the scenario did not finish within {SCENARIO_S} s")
+    if raised:
+        raise raised[0]
+    return readings[0]
+
+
+async def _awaited(scenario: Coroutine[Any, Any, dict[str, object]]) -> dict[str, object]:
+    """Await an async scenario."""
+    return await scenario

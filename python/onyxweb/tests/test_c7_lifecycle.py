@@ -67,8 +67,7 @@ PROC: Final[bool] = Path("/proc").is_dir()  # Chrome's processes are found by re
 URL: Final[str] = "data:text/html,x"
 CLOSE_BUDGET_S: Final[float] = 1.0  # a healthy close takes about 10 ms; generous for a loaded box
 CLOSE_TIMEOUT_S: Final[float] = 3.0  # mirrors CLOSE_TIMEOUT in src/client.rs
-# Full Chrome off Linux took over 1 s to close on CI's macOS and Windows runners. There the
-# close is held to the documented bound, and a warning gives the time it took.
+# Off Linux a full Chrome's close is held to the documented bound, and a warning gives its time.
 SLOW_CLOSE_S: Final[float] = CLOSE_TIMEOUT_S + 1.0
 DEAD_CALL_S: Final[float] = 1.0  # a call on a dead Chrome fails at once, not at a timeout
 GONE_S: Final[float] = 5.0  # how long a killed process or a removed profile may take to go
@@ -103,7 +102,7 @@ def _settled(pids: set[int], within_s: float = CLOSE_BUDGET_S) -> bool:
     """Whether every pid has stopped: gone, or a zombie whose last thread has exited.
 
     A SIGKILLed leader shows `Z` while its other threads unwind, and `waitpid` — so
-    `client.alive` — succeeds only after the last one; that took up to 22 ms on a CI runner.
+    `client.alive` — succeeds only after the last one.
     """
     deadline = monotonic() + within_s
     while monotonic() < deadline:
@@ -214,8 +213,7 @@ def test_life(name: str, capfd: pytest.CaptureFixture[str]) -> None:
     """However a client lives and ends, it ends in time and leaves no Chrome and no profile.
 
     After its end a second end does nothing and a fetch is refused. A Chrome killed under it
-    is named by every call shape, 3 times over. A failed tab once left the pool empty, and the
-    3rd call then panicked.
+    is named by every call shape, 3 times over.
     """
     life = LIVES[name]
     if life.chrome != "running" and not PROC:
@@ -536,10 +534,11 @@ class Install:
     serves: Literal["build", "nothing", "garbage", "escape"] = "build"
     fails: str = ""  # what the error says, for an install that must fail
     platform: str = PLATFORM
+    alone: bool = False  # nothing at all sits in the platform directory before
 
 
 INSTALLS: Final[dict[str, Install]] = {
-    "nothing_installed": Install(binary=None, marker=None),
+    "nothing_installed": Install(binary=None, marker=None, alone=True),
     "the_pinned_build": Install(),
     "an_older_build": Install(marker="1.0.0.0"),
     "a_build_that_recorded_nothing": Install(marker=None),
@@ -584,6 +583,8 @@ def test_install(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> 
     home = tmp_path / install.platform
     own = (sub + "/") if sub else ""
     foreign = {"wrapper/onyxweb_wrapper": b"WRAPPER", Path(other[2], other[1]).as_posix(): b"OTHER"}
+    if install.alone:
+        foreign = {}
     before = dict(foreign)
     if install.binary is not None:
         before |= {own + binary: install.binary, own + "old.pak": b"STALE"}

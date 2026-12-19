@@ -44,6 +44,7 @@ from sys import executable
 from tempfile import TemporaryDirectory, gettempdir
 from threading import Lock, Thread
 from typing import Any, Final
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 import pytest
@@ -270,8 +271,6 @@ _VALID_PATTERNS: Final[list[str]] = [
     "data:*",
     "*:*",
 ]
-# Python forbids a key twice across ** spreads, so a caller merges the dict first.
-_OVERRIDE: Final[str] = "shell.stealth.BASIC with user_agent pre-merged"
 PRESETS: Final[dict[str, dict[str, Any]]] = {
     "shell.stealth.BASIC": shell.stealth.BASIC,
     "shell.stealth.FINGERPRINT": shell.stealth.FINGERPRINT,
@@ -279,7 +278,6 @@ PRESETS: Final[dict[str, dict[str, Any]]] = {
     "shell.archival.FULL_PAGE": shell.archival.FULL_PAGE,
     # Real Chrome is the stealth, so the full preset ships no patches and no UA override.
     "full.stealth.BASIC": full.stealth.BASIC,
-    _OVERRIDE: {**shell.stealth.BASIC, "user_agent": "MyBot/9.9"},
 }
 FORBIDDEN: Final[tuple[str, ...]] = (
     "Cookie",
@@ -380,8 +378,7 @@ OUTCOMES: Final[dict[str, Call]] = {
     "update_config_scripts_not_a_dict": lambda c: c.aio.update_config(scripts=5),
     "fetch_unknown_kwarg": lambda c: c.updated.fetch(NEVER_FETCHED, nonsense=1),
     "screenshot_unknown_kwarg": lambda c: c.updated.screenshot(NEVER_FETCHED, nonsense=1),
-    # Chrome parses each block_urls entry as a URLPattern, which needs a scheme; a bare glob
-    # made every fetch fail with a raw CDP error.
+    # Chrome parses each block_urls entry as a URLPattern, which needs a scheme.
     "block_url_without_scheme_in_network_config": lambda _c: NetworkConfig(
         block_urls=["*doubleclick*"]
     ),
@@ -529,7 +526,7 @@ def test_tables() -> None:
     assert set(FLAT_KWARGS) == {"viewport", "scripts", *_TOP_LEVEL_KWARGS, *_FLAT_KWARG_PATHS}
     assert {_field_path(k) for k in LAUNCH_ONLY_KWARGS} == set(_LAUNCH_ONLY_FIELDS)
     assert {h.lower() for h in FORBIDDEN} == set(_FORBIDDEN_HEADERS)
-    assert set(PRESETS) - {_OVERRIDE} == _shipped_presets()
+    assert set(PRESETS) == _shipped_presets()
 
 
 # A page that shows every knob below: an image to block, a console.log, and an open shadow
@@ -564,8 +561,8 @@ _PROBE_META: Final[dict[str, Any]] = {
 }
 _PROBE_SCRIPTS: Final[dict[str, Any]] = {
     "on_new_document": ["window.__newdoc = 'ran'"],
-    "on_dom_content_loaded": ["window.__dcl = 'ran'"],
-    "on_load": ["window.__load = 'ran'"],
+    "on_dom_content_loaded": ["window.__dcl = document.readyState"],
+    "on_load": ["window.__load = document.readyState"],
     # Runs before <html> exists, so it marks the shared DOM once the document is parsed.
     "isolated_world": [
         "window.__iso = 'ran';"
@@ -585,6 +582,7 @@ class Probe:
     console: list[str]
     wire: Headers  # headers of the page request
     hits: Counter[str]  # requests per path during the fetch
+    referers: dict[str, str | None]  # the Referer each path's last request carried
 
 
 def _read(r: RenderResult, server: HTTPServer, seen: int, path: str) -> Probe:
@@ -596,6 +594,7 @@ def _read(r: RenderResult, server: HTTPServer, seen: int, path: str) -> Probe:
         console=[m.text for m in r.console_messages],
         wire=page.headers,
         hits=Counter(req.path for req in requests),
+        referers={req.path: req.headers.get("Referer") for req in requests},
     )
 
 
@@ -757,13 +756,18 @@ FETCHES: Final[dict[str, Fetch]] = {
     "referer_from_the_client": Fetch(
         {"extra_headers": {"Referer": "http://foo.bar/base"}}, {}, _referer
     ),
+    "referer_from_the_client_and_the_page_s_image": Fetch(
+        {"extra_headers": {"Referer": "http://foo.bar/base"}},
+        {},
+        lambda p: [_referer(p), urlsplit(p.referers["/beacon/free.png"] or "").hostname],
+    ),
     # The DOMContentLoaded race must keep the navigate referrer.
     "referer_with_domcontentloaded": Fetch(
         {},
         {"extra_headers": {"Referer": "http://ref.example/x"}, "wait_until": "domcontentloaded"},
         _referer,
     ),
-    # Metadata alone must reach the wire: the UA override once ran only beside a user agent.
+    # Metadata alone must reach the wire.
     "ua_metadata_alone": Fetch(
         {"user_agent_metadata": {**_META, "brands": [{"brand": "OnlyMetaBrand", "version": "77"}]}},
         {},

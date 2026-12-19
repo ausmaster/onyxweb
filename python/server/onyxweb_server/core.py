@@ -616,7 +616,7 @@ class ClientPool:
             # Chrome skips a proxy for loopback and link-local unless told not to. A proxy
             # carries TCP only, so WebRTC's own UDP would go around it to any address a page
             # names: Chrome is told to send no UDP it cannot proxy, which is none. Full Chrome
-            # reads the first switch and the headless shell the second (measured); each
+            # reads the first switch and the headless shell the second; each
             # ignores the one it does not know.
             proxied = {
                 "proxy": self._egress.url,
@@ -913,7 +913,7 @@ class ServerCore:
         # A proxy the core builds follows its tabs; one the caller passes keeps its places.
         per_tab = egress is None
         if egress is None and config.egress and make_client is None:
-            # Never fewer places than a bare proxy has, which 0.1.3 gave at any tab count.
+            # Never fewer places than a bare proxy has.
             egress = EgressProxy(places=max(MAX_CONNECTIONS, PLACES_PER_TAB * config.concurrency))
         self._egress = egress if make_client is None else None
         if self._egress is not None:

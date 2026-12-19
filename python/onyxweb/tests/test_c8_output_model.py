@@ -584,10 +584,10 @@ TEXT_SHAPES: dict[str, tuple[str, str]] = {
     "blocks_break_lines": ("<p>First.</p><p>Second.</p>", "First.\nSecond."),
     "inline_stays_joined": ("<span>inline</span><span>pieces</span>", "inlinepieces"),
     "text_before_a_block": ("Hello<div>World</div>", "Hello\nWorld"),
-    "heading_then_body": ("<h1>Title</h1><p>Body</p>", "Title\nBody"),
+    "heading_then_body": ("<h1>Title</h1>Body", "Title\nBody"),
     "list_items_each_on_a_line": ("<ul><li>one</li><li>two</li></ul>", "one\ntwo"),
     "br_breaks_a_line": ("<p>one<br>two</p>", "one\ntwo"),
-    "nested_blocks_break_once": ("<div><div><p>only</p></div></div>", "only"),
+    "nested_blocks_break_once": ("a<div><div><p>b</p></div></div>c", "a\nb\nc"),
     "a_row_stays_one_line": (
         "<table><tr><td>Alice</td><td>30</td></tr><tr><td>Bob</td><td>41</td></tr></table>",
         "Alice\t30\nBob\t41",
@@ -642,7 +642,7 @@ MAIN_TEXT: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
         ("self.__next_f",),
     ),
     # Furniture is the only element that aggregates siblings on these pages, so it stays a
-    # candidate: barring it returned 1 paragraph where 3 exist.
+    # candidate.
     "form_wraps_the_page": (f"<form>{_THREE}</form>", ("AAA", "BBB", "CCC"), ()),
     "aside_holds_the_only_text": (f"<aside>{_PROSE}</aside>", (_PROSE.strip(),), ()),
     # Prose directly in `<body>`: `<body>` itself is a candidate, or only 1 sibling survives.

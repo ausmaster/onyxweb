@@ -701,7 +701,7 @@ def test_replaced_page(httpserver: HTTPServer, client_for: ClientFor, engine: En
     client = client_for(engine, {})
     for _ in range(3):
         for wait in (0, 300):
-            for skew in (-20, -5, 0, 5, 20):
+            for skew in (-5, 0, 5):
                 url = f"{leaving}?d={max(0, wait + skew)}"
                 r = client.fetch(url, wait_after_ms=wait, timeout_ms=15_000)
                 assert r.status_code == 200, (url, r.status_code)

@@ -4,7 +4,10 @@
  "started": [],
  "stderr": "",
  "stdout": {
-  "commands": [],
+  "commands": [
+   "mcp",
+   "http"
+  ],
   "errors": [],
   "options": [
    "--help"

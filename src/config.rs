@@ -308,7 +308,7 @@ pub struct FetchConfigRs {
     /// ``Network.setBlockedURLs`` before navigation; base is restored
     /// after capture so per-call entries don't leak.
     pub block_urls: Vec<String>,
-    /// Post-load actions — Click variants (more in later phases).
+    /// Post-load actions — Click variants.
     pub actions: Vec<ActionRs>,
     /// When true, intercept navigation requests AFTER initial load via
     /// ``Fetch.requestPaused`` and fail them. Cleaned up before pool return.

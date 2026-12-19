@@ -29,6 +29,7 @@ from werkzeug.wrappers import Request, Response
 
 STUB_MAX_BYTES = 30_720  # mirrors CHALLENGE_STUB_MAX_BYTES in src/engine.rs
 CHALLENGE_MAX_WAIT_S = 20.0  # mirrors CHALLENGE_MAX_WAIT_MS in src/engine.rs
+AT_ONCE_S = 1.5  # a verdict given at once, inside the 2 s a wall is given to move
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,18 @@ VERDICTS: dict[str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool]
         _challenge("akamai"),
         None,
     ),
+    # An interstitial-exclusive marker counts at any size.
+    "akamai_interstitial_full": (
+        _full('<div id="sec-if-cpt-container"></div>'),
+        _challenge("akamai"),
+        None,
+    ),
+    # A challenge phrase on a stub is a challenge, and names no vendor.
+    "challenge_phrase_stub": (
+        Served(_stub("<p>Checking if the site connection is secure</p>")),
+        AntiBot(vendor=None, kind="challenge", resolved=False),
+        None,
+    ),
     "akamai_sensor_with_cosignal": (
         Served(_stub("<script src='/akam/13/abc'></script><script>sensor_data='x'</script>")),
         _challenge("akamai"),
@@ -231,7 +244,7 @@ VERDICTS: dict[str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool]
         None,
     ),
     "perimeterx_press_and_hold_ampersand": (
-        Served(_stub("<p>Press & Hold to confirm you are human</p>")),
+        Served(_stub("<script>var say = 'Press & Hold to confirm you are human';</script>")),
         _challenge("perimeterx"),
         None,
     ),
@@ -369,6 +382,24 @@ VERDICTS: dict[str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool]
         _block("kasada"),
         None,
     ),
+    # A vendor's own header on a refusal names that vendor.
+    "datadome_header_403": (
+        Served("<html><body>blocked</body></html>", status=403, headers=(("x-datadome", "1"),)),
+        _block("datadome"),
+        None,
+    ),
+    # Imperva's servers still answer as Incapsula.
+    "incapsula_server_403": (
+        Served("<html><body>no</body></html>", status=403, headers=(("Server", "Incapsula"),)),
+        _block("imperva"),
+        None,
+    ),
+    # Kasada's header on a 200 is its challenge shell, not a block.
+    "kasada_header_200": (
+        Served("<html><body></body></html>", headers=(("x-kpsdk-ct", "01HZ"),)),
+        _challenge("kasada"),
+        None,
+    ),
     # Fastly / Signal Sciences block with 406, not 403/429.
     "fastly_406_signature": (
         Served("<title>Access Denied</title>", status=406),
@@ -455,9 +486,11 @@ def _plain_403() -> Site:
 
 
 def _challenge_then_real() -> Site:
-    """An Akamai interstitial that sets `solved` and reloads into a 20 KB real page.
+    """Serve an Akamai interstitial that sets `solved` and reloads into the real page.
 
-    20 KB sits between the resolved-page floor (15 KB) and the stub gate (30 KB).
+    The real page arrives thin, as a challenge's reload does, and stays so for 1.5 s. Then it
+    fills to 20 KB, between the resolved-page floor (15 KB) and the stub gate (30 KB). It grows
+    for 0.6 s more, longer than 1 poll, and only then says it is whole.
     """
     site = Site(handler=lambda _r: Response())
 
@@ -466,9 +499,12 @@ def _challenge_then_real() -> Site:
         site.cookies.append(cookie)
         if "solved=1" in cookie:
             body = (
-                "<html><head><title>Real Page</title></head><body>"
-                + "x" * 20_000
-                + "</body></html>"
+                "<html><head><title>Real Page</title></head><body><div id='main'></div>"
+                "<script>setTimeout(function(){var m=document.getElementById('main');"
+                "m.textContent='x'.repeat(20000);var n=0;var t=setInterval(function(){"
+                "m.insertAdjacentHTML('beforeend','<p>row</p>');n+=1;if(n===6){"
+                "clearInterval(t);m.insertAdjacentHTML('beforeend','<p>'+'whole'+' page</p>');}"
+                "},100);},1500);</script></body></html>"
             )
         else:
             body = (
@@ -496,6 +532,18 @@ def _captcha_wall() -> Site:
     )
 
 
+def _refused_challenge() -> Site:
+    """Serve a Cloudflare challenge on a 403: the host has refused, and no wait passes it."""
+    return Site(
+        handler=lambda _r: Response(
+            "<html><head><title>Just a moment...</title></head><body>"
+            "<script>window._cf_chl_opt={cvId:'3',cType:'managed'};</script></body></html>",
+            status=403,
+            content_type="text/html",
+        )
+    )
+
+
 def _wall() -> Site:
     """A challenge that never moves and offers nothing to press: a refusal dressed as a page."""
     return Site(
@@ -507,11 +555,12 @@ def _wall() -> Site:
     )
 
 
-def _gated_waiting_room(label: str = "Continue") -> Site:
-    """A waiting room that never reloads itself: it opens its control late, and a press leads on.
+def _gated_waiting_room(opens_after_ms: int) -> Site:
+    """Serve a waiting room that never reloads itself: it opens its control, and a press leads on.
 
-    It stays closed for longer than a wall is given to show something, so passing it takes both
-    waiting for the control and pressing it. The real page says how many presses it took.
+    Passing it takes both waiting for the control and pressing it. The real page says how many
+    presses it took. Its control says "Weiter", so a heal that looks for an English label
+    never presses it.
     """
     site = Site(handler=lambda _r: Response())
 
@@ -524,7 +573,7 @@ def _gated_waiting_room(label: str = "Continue") -> Site:
                 f"<p>pressed {presses} time(s)</p>" + "x" * 20_000 + "</body></html>"
             )
         else:
-            gate = _held_gate(label, opens_after_ms=3000, leads_to="/?presses=")
+            gate = _held_gate("Weiter", opens_after_ms=opens_after_ms, leads_to="/?presses=")
             body = f"<html><head><title>Search</title></head><body>{gate}</body></html>"
         return Response(body, content_type="text/html")
 
@@ -574,6 +623,7 @@ class Scenario:
     keeps_cookie: str | None = None  # benign cookie the judged request still sent
     drops_cookie: str | None = None  # anti-bot cookie it no longer sent
     max_s: float | None = None  # wall time of the judged fetch
+    finding: str = ""  # an open finding this scenario shows: it fails until that is fixed
 
 
 _HEALED = AntiBot(vendor="akamai", kind="block", resolved=True)
@@ -631,14 +681,14 @@ SCENARIOS: dict[str, Scenario] = {
         {"bypass_anti_bot": True},
         ({"timeout_ms": 30_000},),
         200,
-        "Real Page",
+        "whole page",
         _challenge("akamai", resolved=True),
         max_s=CHALLENGE_MAX_WAIT_S / 2,
     ),
-    # A waiting room that never reloads itself and opens its control late: the heal waits for the
-    # control, presses it once, and the page it leads to is what the caller gets.
-    "presses_a_gate_once_it_opens": Scenario(
-        _gated_waiting_room,
+    # A waiting room that never reloads itself opens its control late. The heal waits for the
+    # control, presses it once, and the caller gets the page it leads to.
+    "presses_a_gate_in_any_language": Scenario(
+        lambda: _gated_waiting_room(3000),
         {"bypass_anti_bot": True},
         ({"timeout_ms": 30_000},),
         200,
@@ -646,10 +696,8 @@ SCENARIOS: dict[str, Scenario] = {
         _challenge("google", resolved=True),
         max_s=CHALLENGE_MAX_WAIT_S / 2,
     ),
-    # The control is known by the gate having held it closed, never by what it says: the same
-    # gate in another language passes the same way.
-    "presses_a_gate_in_any_language": Scenario(
-        lambda: _gated_waiting_room(label="Weiter"),
+    "presses_a_gate_that_opens_early": Scenario(
+        lambda: _gated_waiting_room(300),
         {"bypass_anti_bot": True},
         ({"timeout_ms": 30_000},),
         200,
@@ -696,12 +744,30 @@ SCENARIOS: dict[str, Scenario] = {
         200,
         "unusual traffic",
         _challenge("recaptcha"),
-        max_s=CHALLENGE_MAX_WAIT_S / 4,
+        max_s=AT_ONCE_S,
+        finding="finding 15: the captcha is taken as a wall, and reported after 2 s",
+    ),
+    "reports_a_refused_challenge_at_once": Scenario(
+        _refused_challenge,
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        403,
+        "Just a moment",
+        _challenge("cloudflare"),
+        max_s=AT_ONCE_S,
     ),
 }
 
 
-@pytest.mark.parametrize("name", list(SCENARIOS))
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(name, marks=pytest.mark.xfail(strict=True, reason=s.finding))
+        if s.finding
+        else name
+        for name, s in SCENARIOS.items()
+    ],
+)
 def test_bypass_scenario(httpserver: HTTPServer, name: str) -> None:
     """What ``bypass_anti_bot`` does with a verdict; each scenario gets a fresh cookie jar."""
     s = SCENARIOS[name]
