@@ -1310,7 +1310,8 @@ class Client:
         """``True`` while Chrome runs; ``False`` once it has exited or ``close()`` was called.
 
         Asks the operating system, without a fetch. A Chrome that is frozen but still a
-        process counts as alive, so ``False`` always means it is gone.
+        process counts as alive, so ``False`` always means it is gone. A Chrome that died a
+        moment ago can still read ``True``, until the system reports its exit.
         """
         return self._rust.alive
 

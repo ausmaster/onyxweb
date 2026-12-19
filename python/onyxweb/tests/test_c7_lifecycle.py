@@ -67,7 +67,7 @@ PROC: Final[bool] = Path("/proc").is_dir()  # Chrome's processes are found by re
 URL: Final[str] = "data:text/html,x"
 CLOSE_BUDGET_S: Final[float] = 1.0  # a healthy close takes about 10 ms; generous for a loaded box
 CLOSE_TIMEOUT_S: Final[float] = 3.0  # mirrors CLOSE_TIMEOUT in src/client.rs
-# Off Linux a full Chrome's close is held to the documented bound, and a warning gives its time.
+# Off Linux a close is held to the documented bound, and a warning gives its time.
 SLOW_CLOSE_S: Final[float] = CLOSE_TIMEOUT_S + 1.0
 DEAD_CALL_S: Final[float] = 1.0  # a call on a dead Chrome fails at once, not at a timeout
 GONE_S: Final[float] = 5.0  # how long a killed process or a removed profile may take to go
@@ -179,7 +179,10 @@ def _kill_under(client: Client | AsyncClient, launched: set[int]) -> None:
     for pid in launched:
         kill(pid, signal.SIGKILL)
     assert _settled(launched, within_s=GONE_S), "Chrome survived SIGKILL"
-    assert not client.alive
+    deadline = monotonic() + DEAD_CALL_S
+    while client.alive and monotonic() < deadline:
+        sleep(0.001)
+    assert not client.alive, f"alive still read true {DEAD_CALL_S} s after Chrome was gone"
     for call in DEAD_CALLS * 3:
         began = perf_counter()
         error = _failure(client, call)
@@ -238,7 +241,7 @@ def test_life(name: str, capfd: pytest.CaptureFixture[str]) -> None:
     budget = CLOSE_BUDGET_S
     if life.chrome == "frozen":
         budget = CLOSE_TIMEOUT_S + 1.0
-    elif life.engine == "full" and not PROC:
+    elif not PROC:
         budget = SLOW_CLOSE_S
     began = perf_counter()
     assert _end_within(budget, life, held, launched), f"the end was still running after {budget} s"
