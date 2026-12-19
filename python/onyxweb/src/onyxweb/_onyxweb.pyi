@@ -225,5 +225,5 @@ def _error_kinds() -> list[str]: ...
 
 def _cleared_navigations() -> int: ...
 
-# A build with the cargo feature `test-seams` also exports `_hold_handover`, `_handover_held`
-# and `_fail_next_undo`. A release build does not, so this stub leaves them out.
+# A build with the cargo feature `test-seams` also exports the fault injectors `src/seams.rs`
+# defines. A release build does not, so this stub leaves them out.

@@ -576,8 +576,8 @@ async fn do_session_fetch_inner(
             let base_cfg = state.config.read().clone();
             let guard = slot.as_ref().expect("a tab was leased just above");
             // The tab is held across fetches, so the per-fetch staging the pool would clear
-            // when handing a tab out is cleared here, or the last fetch's `nav_error` would be
-            // read again as this fetch's own.
+            // when handing a tab out is cleared here, or the last fetch's status and redirects
+            // would be read again as this fetch's own.
             guard.start_fetch();
             let captured = capture_page(
                 guard,

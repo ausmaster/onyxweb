@@ -19,7 +19,7 @@ from time import perf_counter, sleep
 from typing import Final, Literal
 
 import pytest
-from conftest import ClientFor, Engine, Knobs, check_stored
+from conftest import NEEDS_SEAMS, ClientFor, Engine, Knobs, check_stored, seam
 from onyxweb import Click, Client, FetchConfig, OnyxwebError, RenderResult
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
@@ -56,6 +56,8 @@ class Failure:
     busy_ms: int = 0  # another thread holds the only tab this long while the fetch waits
     calls: tuple[Call, ...] = ("fetch",)
     engines: tuple[Engine, ...] = ENGINES
+    late: Literal["", "request", "outcome"] = ""  # which of Chrome's records every tab takes late
+    same_as: str = ""  # the input whose stored failure this one gives
 
 
 FAILURES: Final[dict[str, Failure]] = {
@@ -65,6 +67,10 @@ FAILURES: Final[dict[str, Failure]] = {
     "url_with_no_host": Failure("http://"),
     # Chrome's network stack fails these; each cause it names has a kind of its own.
     "connection_refused": Failure("{refused}/", calls=EVERY_CALL),
+    # Its error page loads before the engine takes in the record of its failure.
+    "connection_refused_recorded_late": Failure(
+        "{refused}/", calls=EVERY_CALL, late="outcome", same_as="connection_refused"
+    ),
     "host_that_does_not_resolve": Failure(NO_HOST, within_s=5.0),
     "redirect_to_itself": Failure("{base}/loop", within_s=5.0),
     "certificate_not_trusted": Failure("{secure}/", launch={"ignore_https_errors": False}),
@@ -74,6 +80,14 @@ FAILURES: Final[dict[str, Failure]] = {
         f"status_{status}_with_no_body": Failure(f"{{base}}/empty/{status}", engines=("full",))
         for status in STATUSES
     },
+    # Its status is taken in after its error page loads, and still names the origin's.
+    "status_404_with_no_body_recorded_late": Failure(
+        "{base}/empty/404", engines=("full",), late="outcome", same_as="status_404_with_no_body"
+    ),
+    # The record of its status is taken in before the record of its request.
+    "status_404_with_no_body_its_request_late": Failure(
+        "{base}/empty/404", engines=("full",), late="request", same_as="status_404_with_no_body"
+    ),
     "navigation_stuck": Failure("{base}/slow", STUCK_S, _STUCK, calls=EVERY_CALL),
     # Undoing its headers would wait for the stuck response, so its tab is replaced.
     "navigation_stuck_with_headers": Failure(
@@ -197,7 +211,7 @@ def _made(client: Client, call: Call, url: str, knobs: Knobs, ok: str) -> object
 @pytest.mark.parametrize(
     ("name", "engine", "call"),
     [
-        (name, engine, call)
+        pytest.param(name, engine, call, marks=[NEEDS_SEAMS] if failure.late else [])
         for name, failure in FAILURES.items()
         for engine in failure.engines
         for call in failure.calls
@@ -232,10 +246,14 @@ def test_failure(  # noqa: PLR0913, PLR0917  # pytest fixtures and parameters
             sleep(0.01)
     began = perf_counter()
     try:
+        if failure.late:
+            seam("_late_records")(record=failure.late)
         with pytest.raises((OnyxwebError, TimeoutError)) as caught:
             _made(client, call, url, failure.fetch, ok)
         took = perf_counter() - began
     finally:
+        if failure.late:
+            seam("_late_records")(record="")
         if holder is not None:
             holder.join()
         client.update_config(config=before)  # changes nothing when the input changed nothing
@@ -260,7 +278,7 @@ def test_failure(  # noqa: PLR0913, PLR0917  # pytest fixtures and parameters
         fact: _named(value, places) if isinstance(value, str) else value
         for fact, value in shown.items()
     }
-    check_stored("c5", f"failure_{name}", named)
+    check_stored("c5", f"failure_{failure.same_as or name}", named)
 
 
 @pytest.mark.parametrize(

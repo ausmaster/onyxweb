@@ -192,10 +192,9 @@ pub const ALL_KINDS: &[&str] = &[
 /// The cause behind a failed navigation, from the words the browser used and, when a response
 /// preceded the failure, the origin's status.
 ///
-/// This is the one place a navigation failure is classified, so both routes it can take — a
-/// `goto` that returns the error, and the pool's recorded `loadingFailed` — agree by
-/// construction. Chrome names its reason in `net::ERR_*`; a reason nobody recognised stays
-/// `cdp` with the browser's own text, never a guess.
+/// This is the one place a navigation failure is classified, from `goto`'s answer. Chrome names
+/// its reason in `net::ERR_*`; a reason nobody recognised stays `cdp` with the browser's own
+/// text, never a guess.
 pub fn navigation_failure(text: &str, status: Option<u16>, url: &str) -> OnyxError {
     let says = |needle: &str| text.contains(needle);
     if says("ERR_HTTP_RESPONSE_CODE_FAILURE")

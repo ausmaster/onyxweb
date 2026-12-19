@@ -22,7 +22,7 @@ from time import perf_counter
 from typing import Any
 
 import pytest
-from conftest import reloaded
+from conftest import NEEDS_SEAMS, reloaded, seam
 from onyxweb import AntiBot, Client, RenderResult
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
@@ -624,6 +624,7 @@ class Scenario:
     drops_cookie: str | None = None  # anti-bot cookie it no longer sent
     max_s: float | None = None  # wall time of the judged fetch
     finding: str = ""  # an open finding this scenario shows: it fails until that is fixed
+    late: bool = False  # every tab takes in the record of each document's outcome late
 
 
 _HEALED = AntiBot(vendor="akamai", kind="block", resolved=True)
@@ -756,6 +757,16 @@ SCENARIOS: dict[str, Scenario] = {
         _challenge("cloudflare"),
         max_s=AT_ONCE_S,
     ),
+    "reports_a_refused_challenge_recorded_late": Scenario(
+        _refused_challenge,
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        403,
+        "Just a moment",
+        _challenge("cloudflare"),
+        max_s=AT_ONCE_S,
+        late=True,
+    ),
 }
 
 
@@ -764,7 +775,7 @@ SCENARIOS: dict[str, Scenario] = {
     [
         pytest.param(name, marks=pytest.mark.xfail(strict=True, reason=s.finding))
         if s.finding
-        else name
+        else pytest.param(name, marks=[NEEDS_SEAMS] if s.late else [])
         for name, s in SCENARIOS.items()
     ],
 )
@@ -777,9 +788,15 @@ def test_bypass_scenario(httpserver: HTTPServer, name: str) -> None:
     with Client(concurrency=1, **s.client) as client:
         for kwargs in s.fetches[:-1]:
             client.fetch(url, **kwargs)
-        started = perf_counter()
-        r = client.fetch(url, **s.fetches[-1])
-        elapsed = perf_counter() - started
+        if s.late:
+            seam("_late_records")(record="outcome")
+        try:
+            started = perf_counter()
+            r = client.fetch(url, **s.fetches[-1])
+            elapsed = perf_counter() - started
+        finally:
+            if s.late:
+                seam("_late_records")(record="")
     assert r.status_code == s.status
     assert s.shows in r
     assert r.anti_bot == s.verdict

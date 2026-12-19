@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from urllib.request import urlopen
 
 import pytest
+from conftest import NEEDS_SEAMS, seam
 from onyxweb import AsyncClient, Click, Client, OnyxwebError, RenderResult, _onyxweb
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
@@ -48,15 +49,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
 
 cleared_navigations = _onyxweb._cleared_navigations  # noqa: SLF001  # the extension's test seam
-# The fault injectors exist only in a build with the cargo feature `test-seams`, as CI's and
-# the gate's builds are. A release build leaves them out, and the rows that drive them skip.
-SEAMS = hasattr(_onyxweb, "_hold_handover")
-# The gate and CI set it, so a build without the injectors fails there instead of skipping.
-SEAMS_REQUIRED = bool(environ.get("REQUIRE_TEST_SEAMS"))
-_NEEDS_SEAMS = pytest.mark.skipif(
-    not SEAMS and not SEAMS_REQUIRED,
-    reason="needs a build with the cargo feature test-seams",
-)
 
 # Full Chrome asks for `/favicon.ico` on its own timer after `load`, so whether that request
 # falls inside a fetch's span is chance. A page that names its own icon asks for none.
@@ -324,9 +316,7 @@ LEAK_CASES = [
             name,
             earlier,
             engine,
-            marks=[
-                mark for mark in (_NEEDS_SEAMS if row.fails_undo else None,) if mark is not None
-            ],
+            marks=[NEEDS_SEAMS] if row.fails_undo or row.held_console else [],
         )
         for name, row in LEAKS.items()
         for earlier in (("completes", "times_out") if row.times_out else ("completes",))
@@ -347,14 +337,6 @@ LEAK_CASES = [
 def fresh() -> dict[str, dict[str, object]]:
     """The control fetch on a fresh client, cached by client kwargs and URL."""
     return {}
-
-
-def _seam(name: str) -> Callable[..., Any]:
-    """Look up a fault injector of a build with the cargo feature `test-seams`."""
-    if not SEAMS:
-        pytest.fail("REQUIRE_TEST_SEAMS is set, but this build lacks the cargo feature test-seams")
-    seam: Callable[..., Any] = getattr(_onyxweb, name)
-    return seam
 
 
 async def _cut(
@@ -435,11 +417,11 @@ def test_leaks(  # noqa: PLR0913  # 3 fixtures, 3 parameters
                 assert unpack(">II", png[16:24]) == kwargs["viewport"], "the viewport did not apply"
             else:
                 if row.fails_undo:
-                    _seam("_fail_next_undo")()
+                    seam("_fail_next_undo")()
                 seen = _observe(client.fetch, server, server.url_for(row.path), **kwargs)
                 assert seen != expected, "the earlier fetch showed nothing of its setting"
         if row.held_console:
-            _seam("_hold_next_console")()
+            seam("_hold_next_console")()
         cleared = cleared_navigations()
         observed = _observe(client.fetch, server, control)
         assert (observed, cleared_navigations() - cleared) == (expected, 0)
@@ -601,7 +583,7 @@ async def _cut_once_sent(kit: Kit, engine: Engine) -> dict[str, object]:
 
     The pool has 1 tab, so the next fetch gets one only if the cut gave its slot back.
     """
-    hold_handover, handover_held = _seam("_hold_handover"), _seam("_handover_held")
+    hold_handover, handover_held = seam("_hold_handover"), seam("_handover_held")
     async with AsyncClient(concurrency=1, engine=engine) as client:
         await client.fetch(kit.url("/elsewhere"))
         client.update_config(viewport=(1201, 800))  # so the next fetch makes its tab again
@@ -861,7 +843,7 @@ SCENARIOS: dict[str, Scenario] = {
 @pytest.mark.parametrize(
     ("name", "engine"),
     [
-        pytest.param(name, engine, marks=[_NEEDS_SEAMS] if scenario.seams else [])
+        pytest.param(name, engine, marks=[NEEDS_SEAMS] if scenario.seams else [])
         for name, scenario in SCENARIOS.items()
         for engine in scenario.engines
     ],
