@@ -247,9 +247,6 @@ class Leak:
     held_console: bool = False  # the control's first console event reaches its listener late
 
 
-# A fetch that does not end cleanly has its tab replaced, whatever it set. So only 1 input of
-# each kind of tab state times out and is cut: navigation, header, script, URL block,
-# navigation block and viewport. Its variants run to completion alone.
 LEAKS: dict[str, Leak] = {
     # No setting: only the navigation the earlier fetch left can reach the control.
     "another_page": Leak(({},), path="/elsewhere"),
@@ -289,8 +286,6 @@ LEAKS: dict[str, Leak] = {
     "page_that_asks_to_stay": Leak(
         ({"actions": [Click(selector="#stay")]},), path="/guarded", times_out=False, engines=ENGINES
     ),
-    # A client's own init script runs on the blank page a fetch leaves for, after an earlier
-    # page. The next page's console holds none of its lines. A fresh client never leaves.
     "clients_script_on_the_blank_page": Leak(
         ({},),
         client={"scripts": {"on_new_document": ["console.error('CLIENT_' + 'SCRIPT')"]}},
@@ -299,7 +294,6 @@ LEAKS: dict[str, Leak] = {
         held_console=True,
     ),
     "redirect_chain": Leak(({},), path="/redirect", times_out=False),
-    # A URL differing only by fragment used to continue the loaded page on the same tab.
     "same_page_then_hash_only": Leak(
         ({"post_load_scripts": [_MUTATE]},), then="#after", times_out=False
     ),

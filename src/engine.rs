@@ -1106,8 +1106,7 @@ fn is_interactive_captcha(html: &str) -> bool {
 
 /// Smallest page the bypass wait accepts as the resolved one; less after a
 /// challenge reload is still the thin early page. Kept apart from
-/// `CHALLENGE_STUB_MAX_BYTES`, which tunes detection — sharing one constant made
-/// resolved pages of 15-30 KB wait out the whole `CHALLENGE_MAX_WAIT_MS`.
+/// `CHALLENGE_STUB_MAX_BYTES`, which tunes detection.
 const RESOLVED_PAGE_MIN_BYTES: usize = 15_000;
 
 /// Anti-bot challenge/interstitial detector — a small "checking your browser /

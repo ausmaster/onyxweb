@@ -243,7 +243,6 @@ VERDICTS: dict[str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool]
         _challenge("perimeterx"),
         None,
     ),
-    # A browser writes a bare `&` in text back as `&amp;`, but a script keeps its own source.
     "perimeterx_press_and_hold_ampersand": (
         Served(_stub("<script>var say = 'Press & Hold to confirm you are human';</script>")),
         _challenge("perimeterx"),
@@ -686,10 +685,8 @@ SCENARIOS: dict[str, Scenario] = {
         _challenge("akamai", resolved=True),
         max_s=CHALLENGE_MAX_WAIT_S / 2,
     ),
-    # A waiting room that never reloads itself opens its control late, after more than the 2 s
-    # a wall is given. The heal waits for the control and presses it once, and the caller gets
-    # the page it leads to. The control is known by the gate having held it closed, never by
-    # what it says, so this gate's is German.
+    # A waiting room that never reloads itself opens its control late. The heal waits for the
+    # control, presses it once, and the caller gets the page it leads to.
     "presses_a_gate_in_any_language": Scenario(
         lambda: _gated_waiting_room(3000),
         {"bypass_anti_bot": True},
@@ -699,7 +696,6 @@ SCENARIOS: dict[str, Scenario] = {
         _challenge("google", resolved=True),
         max_s=CHALLENGE_MAX_WAIT_S / 2,
     ),
-    # A gate that opens its control before the first poll was still seen holding it closed.
     "presses_a_gate_that_opens_early": Scenario(
         lambda: _gated_waiting_room(300),
         {"bypass_anti_bot": True},
@@ -751,7 +747,6 @@ SCENARIOS: dict[str, Scenario] = {
         max_s=AT_ONCE_S,
         finding="finding 15: the captcha is taken as a wall, and reported after 2 s",
     ),
-    # A challenge served with an error status is the host refusing: report it at once.
     "reports_a_refused_challenge_at_once": Scenario(
         _refused_challenge,
         {"bypass_anti_bot": True},

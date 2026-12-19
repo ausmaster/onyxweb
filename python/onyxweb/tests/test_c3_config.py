@@ -378,8 +378,7 @@ OUTCOMES: Final[dict[str, Call]] = {
     "update_config_scripts_not_a_dict": lambda c: c.aio.update_config(scripts=5),
     "fetch_unknown_kwarg": lambda c: c.updated.fetch(NEVER_FETCHED, nonsense=1),
     "screenshot_unknown_kwarg": lambda c: c.updated.screenshot(NEVER_FETCHED, nonsense=1),
-    # Chrome parses each block_urls entry as a URLPattern, which needs a scheme; a bare glob
-    # made every fetch fail with a raw CDP error.
+    # Chrome parses each block_urls entry as a URLPattern, which needs a scheme.
     "block_url_without_scheme_in_network_config": lambda _c: NetworkConfig(
         block_urls=["*doubleclick*"]
     ),
@@ -562,7 +561,6 @@ _PROBE_META: Final[dict[str, Any]] = {
 }
 _PROBE_SCRIPTS: Final[dict[str, Any]] = {
     "on_new_document": ["window.__newdoc = 'ran'"],
-    # Each timed script records the document's state when it ran, which names its event.
     "on_dom_content_loaded": ["window.__dcl = document.readyState"],
     "on_load": ["window.__load = document.readyState"],
     # Runs before <html> exists, so it marks the shared DOM once the document is parsed.
@@ -758,7 +756,6 @@ FETCHES: Final[dict[str, Fetch]] = {
     "referer_from_the_client": Fetch(
         {"extra_headers": {"Referer": "http://foo.bar/base"}}, {}, _referer
     ),
-    # Only the navigation carries it. The page's own image names the page, as in any browser.
     "referer_from_the_client_and_the_page_s_image": Fetch(
         {"extra_headers": {"Referer": "http://foo.bar/base"}},
         {},
@@ -770,7 +767,7 @@ FETCHES: Final[dict[str, Fetch]] = {
         {"extra_headers": {"Referer": "http://ref.example/x"}, "wait_until": "domcontentloaded"},
         _referer,
     ),
-    # Metadata alone must reach the wire: the UA override once ran only beside a user agent.
+    # Metadata alone must reach the wire.
     "ua_metadata_alone": Fetch(
         {"user_agent_metadata": {**_META, "brands": [{"brand": "OnlyMetaBrand", "version": "77"}]}},
         {},

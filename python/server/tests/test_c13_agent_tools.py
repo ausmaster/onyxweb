@@ -357,7 +357,6 @@ CALLS: Final[dict[str, Call]] = {
     "find_looks_in_every_bucket": Call("find", {"query": "INLINE_JS_ONE"}),
     "find_ignores_case_by_default": Call("find", {"query": "inline_js_one"}),
     "find_can_match_case": Call("find", {"query": "inline_js_one", "case_sensitive": True}),
-    # A named bucket is searched as named, so its rows alone must keep the case.
     "find_in_a_bucket_can_match_case": Call(
         "find", {"query": "inline_js_one", "bucket": "scripts", "case_sensitive": True}
     ),
@@ -487,7 +486,6 @@ CALLS: Final[dict[str, Call]] = {
     "unknown_bucket_in_read": Call("read", {"bucket": "nope", "index": 0}),
     "unknown_bucket_in_find": Call("find", {"query": "x", "bucket": "nope"}),
     "invalid_regex": Call("find", {"query": "(?<=a)b", "regex": True}),
-    # The text takes lookaround, so it refuses only a pattern Python cannot read.
     "invalid_regex_in_the_text": Call("find", {"query": "(", "regex": True, "bucket": "text"}),
     "unknown_field_in_a_bucket": Call("find", {"query": "x", "bucket": "scripts", "field": "nope"}),
     "unknown_field_in_every_bucket": Call("find", {"query": "x", "field": "nope"}),
@@ -773,11 +771,7 @@ def test_missing_package() -> None:
 
 
 async def test_over_stdio(httpserver: HTTPServer, caplog: pytest.LogCaptureFixture) -> None:
-    """Spawned as Claude Code spawns it: list the tools, fetch, find, and meet the guard.
-
-    The client logs a stdout line that is no message and reads on, so stdout carries the
-    protocol alone only when nothing is logged.
-    """
+    """Spawned as Claude Code spawns it: list the tools, fetch, find, and meet the guard."""
     params = StdioServerParameters(command=sys.executable, args=["-m", "onyxweb_server", "mcp"])
     async with (
         timeout(120),

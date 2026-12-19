@@ -184,7 +184,7 @@ def test_guard(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     except Refused as refusal:
         message = str(refusal)
         assert "public" in message or "http" in message, "the refusal doesn't say what to do"
-        # Python 3.13 and later print an IPv4-mapped address dotted, 3.11 in hex (finding 6).
+        # Python 3.13 and later print an IPv4-mapped address dotted, 3.11 in hex.
         message = sub(
             r"\(::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\)",
             lambda m: f"(::ffff:{IPv4Address(int(m[1], 16) << 16 | int(m[2], 16))})",
@@ -1629,8 +1629,6 @@ ATTACKS: dict[str, Attack] = {
     ),
 }
 
-# A route names only a navigation the proxy stopped, so a page that loads meets no code of
-# its route's own. It runs through `fetch` alone; a navigation attack runs through each.
 ATTACK_ROUTES: Final[list[tuple[str, Op]]] = [
     (name, op) for name, row in ATTACKS.items() for op in EVERY_OP if op == "fetch" or not row.page
 ]

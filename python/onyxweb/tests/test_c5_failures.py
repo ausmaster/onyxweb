@@ -32,8 +32,6 @@ FAST_S: Final[float] = 1.0  # a cause that fails before navigating, or a healthy
 SLOW_S: Final[float] = 3.0  # how long the slow page takes, far past TIMEOUT_MS
 STUCK_S: Final[float] = TIMEOUT_MS / 1000 + SLACK_S
 ENGINES: Final[tuple[Engine, ...]] = ("shell", "full")
-# Each call has its own route to the engine. A batch's capture picks only a default timeout and
-# an item's type, so 1 capture stands for the 3 on a failure's path.
 EVERY_CALL: Final[tuple[Call, ...]] = ("fetch", "screenshot", "fetch_all", "batch")
 FACTS: Final[tuple[str, ...]] = ("kind", "url", "status_code")  # what a failure carries
 NO_HOST: Final[str] = "https://this-host-does-not-exist-onyxweb.invalid/"

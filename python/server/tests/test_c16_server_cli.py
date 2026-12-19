@@ -154,7 +154,6 @@ def _text(text: str) -> object:
     return {
         "program": text.split("\n", 1)[0].split(" [", 1)[0],
         "options": sorted(set(findall(r"(?<![\w-])--[a-z][\w-]*", text))),
-        # argparse lists each command on its own line, 4 spaces in; `metavar` hides `{mcp,http}`.
         "commands": findall(r"^ {4}(\w+)(?: |$)", text, MULTILINE),
         "variables": sorted(set(findall(r"ONYXWEB_\w+", text))),
         "errors": [line for line in lines if "error:" in line],

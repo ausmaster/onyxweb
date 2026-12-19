@@ -142,9 +142,8 @@ const LIST_SWITCHES: &[&str] = &[
 /// One launch's switches, each name once, in the order first given.
 ///
 /// chromiumoxide renders its arguments from a hash map, in no fixed order, and Chrome keeps the
-/// last of a repeated switch: a switch given twice took whichever value happened to land last,
-/// so a caller's `--lang` or `--user-agent` won on some launches and lost on others. Holding
-/// each name once makes a command line mean the same thing on every launch.
+/// last of a repeated switch. Holding each name once makes a command line mean the same thing
+/// on every launch.
 #[derive(Default)]
 struct Switches(Vec<(String, Vec<String>)>);
 
@@ -196,11 +195,6 @@ impl Switches {
 /// The switches the `chrome-headless-shell` engine has always launched with: chromiumoxide
 /// 0.9's defaults (Puppeteer's list). Held here rather than left to chromiumoxide so that a
 /// caller's own value for one replaces it instead of racing it.
-///
-/// The engine once also passed a list of its own, written with their leading `--`, so every one
-/// reached Chrome as `----x` and was ignored: that list never took effect, and every measurement
-/// of this engine was made without it. It is gone rather than switched on, which would have
-/// changed the engine under its own numbers.
 const SHELL_SWITCHES: &[&str] = &[
     "disable-background-networking",
     "enable-features=NetworkService,NetworkServiceInProcess",
