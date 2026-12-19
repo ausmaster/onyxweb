@@ -63,24 +63,32 @@ fn is_same_document_change(prev: &str, target: &str) -> bool {
 /// failed but the policy said to continue/ignore, or ``Err`` to propagate
 /// (policy=Abort).
 fn handle_action_result(
-    res: Result<()>,
+    res: std::result::Result<(), CdpError>,
     policy: ActionErrorPolicy,
     guard: &PageGuard,
-    action_name: &str,
+    action_name: &'static str,
     selector: &str,
 ) -> Result<bool> {
     match res {
         Ok(()) => Ok(true),
         Err(e) => match policy {
-            // Name the action and selector: CDP's own text ("Could not find node
-            // with given id") doesn't say which action failed.
+            // Chrome's own answer refusing the action is the page's and the caller's. Any other
+            // fault keeps its cause and gains the action's name, which CDP's text lacks.
             ActionErrorPolicy::Abort => Err(match e {
-                OnyxError::Cdp(msg) => {
-                    OnyxError::Cdp(format!("action {action_name}({selector}) failed: {msg}"))
-                }
-                other => other,
+                CdpError::Chrome(refusal) => OnyxError::Action {
+                    action: action_name,
+                    selector: selector.to_string(),
+                    detail: refusal.to_string(),
+                },
+                other => match OnyxError::from(other) {
+                    OnyxError::Cdp(msg) => {
+                        OnyxError::Cdp(format!("action {action_name}({selector}) failed: {msg}"))
+                    }
+                    other => other,
+                },
             }),
             ActionErrorPolicy::Continue => {
+                let e = OnyxError::from(e);
                 let timestamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs_f64())
@@ -93,6 +101,7 @@ fn handle_action_result(
                 Ok(false)
             }
             ActionErrorPolicy::Ignore => {
+                let e = OnyxError::from(e);
                 log::debug!(
                     target: "onyxweb::engine",
                     "action {action_name}({selector}) ignored error: {e}"
@@ -668,7 +677,7 @@ pub async fn capture_page(
                         let res = async {
                             let element = page.find_element(selector).await?;
                             element.click().await?;
-                            Ok::<_, OnyxError>(())
+                            Ok::<_, CdpError>(())
                         }
                         .await;
                         let ok = handle_action_result(res, *on_error, guard, "click", selector)?;
@@ -683,10 +692,10 @@ pub async fn capture_page(
                         on_error,
                     } => {
                         log::trace!(target: "onyxweb::engine", "[{url}] fill action: {selector}");
+                        let value_js = serde_json::to_string(value)
+                            .map_err(|e| OnyxError::Internal(format!("fill value: {e}")))?;
                         let res = async {
                             let element = page.find_element(selector).await?;
-                            let value_js = serde_json::to_string(value)
-                                .map_err(|e| OnyxError::Internal(format!("fill value: {e}")))?;
                             let fn_src = format!(
                                 "function() {{ \
                                 this.focus(); \
@@ -696,7 +705,7 @@ pub async fn capture_page(
                             }}"
                             );
                             element.call_js_fn(fn_src, false).await?;
-                            Ok::<_, OnyxError>(())
+                            Ok::<_, CdpError>(())
                         }
                         .await;
                         let ok = handle_action_result(res, *on_error, guard, "fill", selector)?;
@@ -713,7 +722,7 @@ pub async fn capture_page(
                         let res = async {
                             let element = page.find_element(selector).await?;
                             element.hover().await?;
-                            Ok::<_, OnyxError>(())
+                            Ok::<_, CdpError>(())
                         }
                         .await;
                         let ok = handle_action_result(res, *on_error, guard, "hover", selector)?;

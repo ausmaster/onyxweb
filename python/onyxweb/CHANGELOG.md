@@ -5,6 +5,12 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 
 ## [Unreleased]
 
+### Changed
+- When Chrome refuses an action with `on_error="abort"`, the error's `.kind` is
+  `action_failed`. That covers a selector that matches nothing, or an element that cannot take
+  the action. It was `cdp`, which names a fault of the browser. A transport fault during an
+  action stays `cdp`.
+
 ### Fixed
 - A query on an element (`query`, `query_one`, `find`, `find_all`) reads the page's own parse.
   Before, it parsed the element's markup again, away from its parent. A table's rows and

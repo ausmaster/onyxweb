@@ -134,6 +134,7 @@ FAILURES: Final[dict[str, BaseException]] = {
             "invalid_url",
             "invalid_config",
             "post_load_script",
+            "action_failed",
             "internal",
             "chrome_not_found",
         )

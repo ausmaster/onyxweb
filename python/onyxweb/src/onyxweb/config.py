@@ -594,7 +594,8 @@ class _SelectorActionBase(BaseModel):
       ``RenderResult.errors`` (and ``console_messages``); subsequent
       actions still run. Right default for batch automation where partial
       failures should be reported, not crash the run.
-    - ``"abort"`` — raise ``RuntimeError`` and short-circuit the fetch.
+    - ``"abort"`` — raise and short-circuit the fetch. When Chrome refuses the action, as when
+      the selector matches nothing, the error's ``.kind`` is ``action_failed``.
     - ``"ignore"`` — silently skip; no error recorded. Useful when an
       action is best-effort (e.g., closing a cookie banner that may not
       be present).
