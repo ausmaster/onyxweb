@@ -39,6 +39,9 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 - A fetch that continues its page with `hash_navigation="continue"` dropped the lines the page
   logged before it without taking in the queued ones first. A line still queued could reach
   its console. Every fetch now clears the console in 1 place, after taking in what is queued.
+- With `bypass_anti_bot`, a reCAPTCHA or hCaptcha challenge whose prompt sits in its
+  cross-origin frame was taken as a wall. It was reported after the 2 s a wall is given to
+  move. It is now reported as an interactive captcha at once.
 
 ### Changed
 - `ConsoleMessage.timestamp` is Chrome's own time for the call or the error. Before, it was

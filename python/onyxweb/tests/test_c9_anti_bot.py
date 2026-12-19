@@ -623,7 +623,6 @@ class Scenario:
     keeps_cookie: str | None = None  # benign cookie the judged request still sent
     drops_cookie: str | None = None  # anti-bot cookie it no longer sent
     max_s: float | None = None  # wall time of the judged fetch
-    finding: str = ""  # an open finding this scenario shows: it fails until that is fixed
     late: bool = False  # every tab takes in the record of each document's outcome late
 
 
@@ -746,7 +745,6 @@ SCENARIOS: dict[str, Scenario] = {
         "unusual traffic",
         _challenge("recaptcha"),
         max_s=AT_ONCE_S,
-        finding="finding 15: the captcha is taken as a wall, and reported after 2 s",
     ),
     "reports_a_refused_challenge_at_once": Scenario(
         _refused_challenge,
@@ -772,12 +770,7 @@ SCENARIOS: dict[str, Scenario] = {
 
 @pytest.mark.parametrize(
     "name",
-    [
-        pytest.param(name, marks=pytest.mark.xfail(strict=True, reason=s.finding))
-        if s.finding
-        else pytest.param(name, marks=[NEEDS_SEAMS] if s.late else [])
-        for name, s in SCENARIOS.items()
-    ],
+    [pytest.param(name, marks=[NEEDS_SEAMS] if s.late else []) for name, s in SCENARIOS.items()],
 )
 def test_bypass_scenario(httpserver: HTTPServer, name: str) -> None:
     """What ``bypass_anti_bot`` does with a verdict; each scenario gets a fresh cookie jar."""

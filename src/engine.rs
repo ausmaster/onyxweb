@@ -472,7 +472,11 @@ pub async fn capture_page(
                         .main_doc_status()
                         .await
                         .is_some_and(|status| status >= 400);
-                    let captcha = is_interactive_captcha(&probe);
+                    // The detector names a page for its captcha only when that captcha is drawn for
+                    // a person to solve, so its verdict decides. A captcha on another vendor's page
+                    // is read from the page itself.
+                    let captcha = matches!(vendor, "recaptcha" | "hcaptcha")
+                        || is_interactive_captcha(&probe);
                     let waitable = !captcha && !refused;
                     log::debug!(
                         target: "onyxweb::engine",
