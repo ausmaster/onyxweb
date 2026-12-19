@@ -57,7 +57,7 @@ Address = IPv4Address | IPv6Address
 Streams = tuple[StreamReader, StreamWriter]
 Verdict = Literal["refused", "full"]  # the proxy's verdicts, as `REFUSED_HEADER` carries them
 Given = tuple[Verdict, str, int]  # a verdict, and the host and port the proxy gave it for
-Target = tuple[str, int]  # a host as `_spelled` writes it, and a port
+Target = tuple[str, int]  # a host as `spelled` writes it, and a port
 Note = Callable[[Verdict, str, int], None]  # records a verdict the proxy gave a host and port
 Closer = Callable[["Verdicts"], None]  # takes a set of verdicts off its proxy
 Track = Callable[[WriteTransport], None]  # adds a socket to those the proxy closes
@@ -126,18 +126,20 @@ def resolve_host(host: str) -> list[Address]:
     return [ip_address(str(info[4][0]).split("%")[0]) for info in found]
 
 
-def _spelled(host: str) -> str:
+def spelled(host: str) -> str:
     """Write `host` the one way the proxy compares hosts: lower case, no trailing dot, IDNA.
 
-    An IP address is written as a browser sends it. An IPv6 literal is compressed. An IPv4 host
-    in a short, octal, hex or 1-number form is read as a URL parser reads it (`inet_aton`), and
-    written in full. The standard codec follows IDNA 2003. The few names later rules map
-    differently (``ß``, a final sigma) stay apart, and a name the codec cannot carry stays as
-    it is written.
+    An IP address is written as a browser sends it. An IPv6 literal is compressed, and an
+    IPv4-mapped one is written dotted on every Python. An IPv4 host in a short, octal, hex or
+    1-number form is read as a URL parser reads it (`inet_aton`), and written in full. The
+    standard codec follows IDNA 2003. The few names later rules map differently (``ß``, a final
+    sigma) stay apart, and a name the codec cannot carry stays as it is written.
     """
     host = host.lower().rstrip(".")
     with suppress(ValueError):
-        return ip_address(host).compressed
+        address = ip_address(host)
+        mapped = getattr(address, "ipv4_mapped", None)
+        return f"::ffff:{mapped}" if mapped else address.compressed
     if host and set(host) <= _IPV4_FORMS:
         with suppress(OSError):  # a name of hex letters, such as `cafe`, is no address
             return str(IPv4Address(socket.inet_aton(host)))
@@ -153,7 +155,7 @@ def _target(url: str) -> Target | None:
         port = parts.port or (80 if parts.scheme == "http" else 443)
     except ValueError:
         return None
-    return (_spelled(parts.hostname), port) if parts.hostname else None
+    return (spelled(parts.hostname), port) if parts.hostname else None
 
 
 class _Record:
@@ -274,7 +276,7 @@ class Verdicts:
     def gave(self, verdict: Verdict, url: str) -> bool:
         """Tell whether the proxy gave `verdict` to a connection for `url`'s host and port.
 
-        Hosts compare as `_spelled` writes them. A closed set answers no: what it read is the
+        Hosts compare as `spelled` writes them. A closed set answers no: what it read is the
         proxy's, and is let go.
 
         Args:
@@ -497,7 +499,7 @@ class EgressProxy:
 
     def __note(self, verdict: Verdict, host: str, port: int) -> None:
         """Keep `verdict`, given to a connection for `host`:`port`, for every open set."""
-        self._record.note((verdict, _spelled(host), port))
+        self._record.note((verdict, spelled(host), port))
 
     @property
     def url(self) -> str:

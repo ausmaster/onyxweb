@@ -9,6 +9,11 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
   the password to the caller, in the HTTP body and the MCP tool's text. The log already left
   it out.
 
+### Fixed
+- A refusal of an IPv4-mapped IPv6 address names it dotted, as `::ffff:127.0.0.1`, on every
+  Python. Python 3.11 and 3.12 wrote it in hex, as `::ffff:7f00:1`. The egress proxy compares
+  and records such a host in the same dotted form.
+
 ## [0.2.0] - 2026-12-13
 
 ### Changed

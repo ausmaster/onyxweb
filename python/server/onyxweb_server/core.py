@@ -39,6 +39,7 @@ from onyxweb_server.egress import (
     Verdicts,
     is_public,
     resolve_host,
+    spelled,
 )
 
 if sys.platform != "win32":  # Windows has no open-file limit to read or raise
@@ -471,7 +472,7 @@ def check_url(url: str) -> None:
     for address in addresses:
         if not is_public(address):
             raise RefusedUrl(
-                f"{url!r} points at a private or internal address ({address}); "
+                f"{url!r} points at a private or internal address ({spelled(str(address))}); "
                 "only public addresses are fetched."
             )
 
