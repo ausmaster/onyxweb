@@ -64,6 +64,15 @@ pub enum OnyxError {
     #[error("post_load_scripts[{index}]: {detail}")]
     PostLoadScript { index: usize, detail: String },
 
+    /// Chrome refused an action on this page: its selector matched nothing, or the element it
+    /// found cannot take the action. The caller's action and the page decide it.
+    #[error("action {action}({selector}) failed: {detail}")]
+    Action {
+        action: &'static str,
+        selector: String,
+        detail: String,
+    },
+
     /// A CDP-level timeout (chromiumoxide's `Request timed out`) — distinct
     /// from `NavigationTimeout` (onyxweb's own lifecycle wait). Both map to
     /// the builtin `TimeoutError` on the Python side.
@@ -130,6 +139,7 @@ impl OnyxError {
             OnyxError::QueueTimeout { .. } => "queue_timeout",
             OnyxError::NavigationTimeout { .. } => "navigation_timeout",
             OnyxError::PostLoadScript { .. } => "post_load_script",
+            OnyxError::Action { .. } => "action_failed",
             OnyxError::Timeout(_) => "timeout",
             OnyxError::Cdp(_) => "cdp",
             OnyxError::HttpStatus { .. } => "http_status",
@@ -176,6 +186,7 @@ pub const ALL_KINDS: &[&str] = &[
     "queue_timeout",
     "navigation_timeout",
     "post_load_script",
+    "action_failed",
     "timeout",
     "cdp",
     "http_status",
@@ -192,10 +203,9 @@ pub const ALL_KINDS: &[&str] = &[
 /// The cause behind a failed navigation, from the words the browser used and, when a response
 /// preceded the failure, the origin's status.
 ///
-/// This is the one place a navigation failure is classified, so both routes it can take — a
-/// `goto` that returns the error, and the pool's recorded `loadingFailed` — agree by
-/// construction. Chrome names its reason in `net::ERR_*`; a reason nobody recognised stays
-/// `cdp` with the browser's own text, never a guess.
+/// This is the one place a navigation failure is classified, from `goto`'s answer. Chrome names
+/// its reason in `net::ERR_*`; a reason nobody recognised stays `cdp` with the browser's own
+/// text, never a guess.
 pub fn navigation_failure(text: &str, status: Option<u16>, url: &str) -> OnyxError {
     let says = |needle: &str| text.contains(needle);
     if says("ERR_HTTP_RESPONSE_CODE_FAILURE")

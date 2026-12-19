@@ -63,24 +63,32 @@ fn is_same_document_change(prev: &str, target: &str) -> bool {
 /// failed but the policy said to continue/ignore, or ``Err`` to propagate
 /// (policy=Abort).
 fn handle_action_result(
-    res: Result<()>,
+    res: std::result::Result<(), CdpError>,
     policy: ActionErrorPolicy,
     guard: &PageGuard,
-    action_name: &str,
+    action_name: &'static str,
     selector: &str,
 ) -> Result<bool> {
     match res {
         Ok(()) => Ok(true),
         Err(e) => match policy {
-            // Name the action and selector: CDP's own text ("Could not find node
-            // with given id") doesn't say which action failed.
+            // Chrome's own answer refusing the action is the page's and the caller's. Any other
+            // fault keeps its cause and gains the action's name, which CDP's text lacks.
             ActionErrorPolicy::Abort => Err(match e {
-                OnyxError::Cdp(msg) => {
-                    OnyxError::Cdp(format!("action {action_name}({selector}) failed: {msg}"))
-                }
-                other => other,
+                CdpError::Chrome(refusal) => OnyxError::Action {
+                    action: action_name,
+                    selector: selector.to_string(),
+                    detail: refusal.to_string(),
+                },
+                other => match OnyxError::from(other) {
+                    OnyxError::Cdp(msg) => {
+                        OnyxError::Cdp(format!("action {action_name}({selector}) failed: {msg}"))
+                    }
+                    other => other,
+                },
             }),
             ActionErrorPolicy::Continue => {
+                let e = OnyxError::from(e);
                 let timestamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs_f64())
@@ -93,6 +101,7 @@ fn handle_action_result(
                 Ok(false)
             }
             ActionErrorPolicy::Ignore => {
+                let e = OnyxError::from(e);
                 log::debug!(
                     target: "onyxweb::engine",
                     "action {action_name}({selector}) ignored error: {e}"
@@ -273,12 +282,10 @@ pub async fn capture_page(
             for (k, v) in &per_shot.extra_headers {
                 headers_map.insert(k.clone(), v.clone());
             }
-            // Lift `Referer` (case-insensitive) out of the merged headers map.
-            // Setting Referer via Network.setExtraHTTPHeaders is rejected by
-            // chromium with ERR_BLOCKED_BY_CLIENT for cross-origin values (W3C
-            // Referrer Policy enforcement at the URL loader). The supported
-            // path is `Page.navigate` with the `referrer` parameter, applied
-            // below.
+            // Lift `Referer` (case-insensitive) out of the merged headers map. Left there, it
+            // would go out on every request the page makes, its images included, in place of
+            // the page's own URL. `Page.navigate`'s `referrer` parameter, applied below, sends
+            // it on the document request alone.
             let mut referrer: Option<String> = None;
             let referer_keys: Vec<String> = headers_map
                 .keys()
@@ -326,10 +333,10 @@ pub async fn capture_page(
                 // which on a shared pool is another caller's page, query string and all.
                 log::trace!(target: "onyxweb::engine", "[{url}] stage=reset-from");
                 leave_for_blank(page).await?;
-                // The blank page ran the tab's init scripts; what they logged isn't this page's.
-                guard.take_in_console().await;
-                guard.console_messages().lock().clear();
             }
+            // What the tab logged before this fetch is not this page's. That covers a kept
+            // document's lines between fetches, and the init scripts' lines on the blank page.
+            guard.clear_console().await;
             // Outside the block above, so a tab's first fetch and a continued hash navigation
             // both name the stage they reached.
             log::trace!(target: "onyxweb::engine", "[{url}] stage=navigate");
@@ -375,17 +382,26 @@ pub async fn capture_page(
             // Race goto (blocks until every frame loads) against the lifecycle
             // event, gated behind the new doc's main-frame commit so the outgoing
             // page's lingering pushState / late load can't resolve early and
-            // capture stale content. Dropping goto is safe (see nav_error below).
+            // capture stale content. A main-frame commit of Chrome's own error page names the URL
+            // it could not reach: then goto's answer, which names the cause, is awaited.
             if let Some(nav_params) = nav_params {
-                let nav_fut = page.goto(nav_params);
+                let nav_fut = async {
+                    let answer = page.goto(nav_params).await.map(drop);
+                    #[cfg(feature = "test-seams")]
+                    crate::seams::record_late(crate::seams::OUTCOME).await;
+                    answer
+                };
+                tokio::pin!(nav_fut);
                 let lifecycle = async {
+                    let mut unreachable = false;
                     while let Some(evt) = frame_nav_stream.next().await {
                         if evt.frame.parent_id.is_none() {
+                            unreachable = evt.frame.unreachable_url.is_some();
                             break;
                         }
                     }
                     // Whether the page reached `load`.
-                    match wait_until {
+                    let loaded = match wait_until {
                         // load: DCL-miss fallback.
                         WaitUntil::DomContentLoaded => tokio::select! {
                             _ = dcl_stream.next() => false,
@@ -395,21 +411,27 @@ pub async fn capture_page(
                             let _ = load_stream.next().await;
                             true
                         }
+                    };
+                    (loaded, unreachable)
+                };
+                let answer = tokio::select! {
+                    r = &mut nav_fut => r,
+                    (loaded, unreachable) = lifecycle => {
+                        left_open.store(!loaded, Ordering::Relaxed);
+                        if unreachable { (&mut nav_fut).await } else { Ok(()) }
                     }
                 };
-                tokio::select! {
-                    r = nav_fut => {
-                        if let Err(e) = r {
-                            // A CDP timeout stays a timeout; every other cause is classified
-                            // where the browser names it, so both routes agree.
-                            return Err(if matches!(e, CdpError::Timeout) {
-                                OnyxError::Timeout(e.to_string())
-                            } else {
-                                navigation_failure(&e.to_string(), guard.main_doc_status(), url)
-                            });
-                        }
+                if let Err(e) = answer {
+                    // A CDP timeout stays a timeout; every other cause is classified
+                    // where the browser names it.
+                    if matches!(e, CdpError::Timeout) {
+                        return Err(OnyxError::Timeout(e.to_string()));
                     }
-                    loaded = lifecycle => left_open.store(!loaded, Ordering::Relaxed),
+                    return Err(navigation_failure(
+                        &e.to_string(),
+                        guard.main_doc_status().await,
+                        url,
+                    ));
                 }
             }
             log::trace!(
@@ -417,13 +439,6 @@ pub async fn capture_page(
                 "[{url}] nav done in {:?}",
                 t_goto.elapsed()
             );
-
-            // A main-doc network failure (DNS, connection refused) still fires a
-            // lifecycle event via its error page, so surface it explicitly — through the one
-            // classifier, so this route and the `goto` one can never disagree.
-            if !same_doc_nav && let Some(err) = guard.nav_error() {
-                return Err(navigation_failure(&err, guard.main_doc_status(), url));
-            }
             reached_lifecycle.store(true, std::sync::atomic::Ordering::Relaxed);
 
             // Optional post-event settle — lets late async JS mutate the DOM on
@@ -453,8 +468,15 @@ pub async fn capture_page(
                     // A challenge served with an error status is a refusal wearing a page: the
                     // host answered once, and waiting on it again only costs the caller time.
                     // One served on 200 is a gate, and gates are worth waiting for.
-                    let refused = guard.main_doc_status().is_some_and(|status| status >= 400);
-                    let captcha = is_interactive_captcha(&probe);
+                    let refused = guard
+                        .main_doc_status()
+                        .await
+                        .is_some_and(|status| status >= 400);
+                    // The detector names a page for its captcha only when that captcha is drawn for
+                    // a person to solve, so its verdict decides. A captcha on another vendor's page
+                    // is read from the page itself.
+                    let captcha = matches!(vendor, "recaptcha" | "hcaptcha")
+                        || is_interactive_captcha(&probe);
                     let waitable = !captcha && !refused;
                     log::debug!(
                         target: "onyxweb::engine",
@@ -510,11 +532,7 @@ pub async fn capture_page(
                         // says as much — so report it now instead of spending the whole budget.
                         // A page that is holding a control closed is still working, and is
                         // given the wait.
-                        if !pressed
-                            && !moved
-                            && held.is_empty()
-                            && wait_start.elapsed() >= WALL_PROBE_TIMEOUT
-                        {
+                        if !moved && held.is_empty() && wait_start.elapsed() >= WALL_PROBE_TIMEOUT {
                             log::debug!(
                                 target: "onyxweb::engine",
                                 "[{url}] {vendor} challenge never moved and offers no control — \
@@ -658,7 +676,7 @@ pub async fn capture_page(
                         let res = async {
                             let element = page.find_element(selector).await?;
                             element.click().await?;
-                            Ok::<_, OnyxError>(())
+                            Ok::<_, CdpError>(())
                         }
                         .await;
                         let ok = handle_action_result(res, *on_error, guard, "click", selector)?;
@@ -673,10 +691,10 @@ pub async fn capture_page(
                         on_error,
                     } => {
                         log::trace!(target: "onyxweb::engine", "[{url}] fill action: {selector}");
+                        let value_js = serde_json::to_string(value)
+                            .map_err(|e| OnyxError::Internal(format!("fill value: {e}")))?;
                         let res = async {
                             let element = page.find_element(selector).await?;
-                            let value_js = serde_json::to_string(value)
-                                .map_err(|e| OnyxError::Internal(format!("fill value: {e}")))?;
                             let fn_src = format!(
                                 "function() {{ \
                                 this.focus(); \
@@ -686,7 +704,7 @@ pub async fn capture_page(
                             }}"
                             );
                             element.call_js_fn(fn_src, false).await?;
-                            Ok::<_, OnyxError>(())
+                            Ok::<_, CdpError>(())
                         }
                         .await;
                         let ok = handle_action_result(res, *on_error, guard, "fill", selector)?;
@@ -703,7 +721,7 @@ pub async fn capture_page(
                         let res = async {
                             let element = page.find_element(selector).await?;
                             element.hover().await?;
-                            Ok::<_, OnyxError>(())
+                            Ok::<_, CdpError>(())
                         }
                         .await;
                         let ok = handle_action_result(res, *on_error, guard, "hover", selector)?;
@@ -737,6 +755,7 @@ pub async fn capture_page(
                 // the prior fetch's response (the document hasn't actually changed).
                 let main_resp = guard
                     .main_response()
+                    .await
                     .or_else(|| {
                         if same_doc_nav {
                             guard.prev_main_response()
@@ -785,6 +804,7 @@ pub async fn capture_page(
 
             let redirect_chain: Vec<(String, u16, Option<String>)> = guard
                 .redirects()
+                .await
                 .into_iter()
                 .map(|h| (h.url, h.status, h.remote_ip))
                 .collect();
@@ -847,7 +867,7 @@ pub async fn capture_page(
             }
 
             // Drain accumulated console messages for this fetch.
-            out.console_messages = std::mem::take(&mut *guard.console_messages().lock());
+            out.console_messages = guard.take_console().await;
             if !out.console_messages.is_empty() {
                 log::trace!(
                     target: "onyxweb::engine",

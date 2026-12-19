@@ -134,6 +134,9 @@ CALLS: Final[dict[str, Call]] = {
     "a_local_server": Call(urls=("http://127.0.0.1:8000/",)),
     "a_file": Call(urls=("file:///etc/passwd",)),
     "credentials_in_the_url": Call(urls=(f"http://user:{_PASSWORD}@93.184.216.34/",)),
+    # The scheme and host checks run first, so their refusals meet a password too.
+    "credentials_on_another_scheme": Call(urls=(f"ftp://user:{_PASSWORD}@93.184.216.34/",)),
+    "credentials_and_no_host": Call(urls=(f"http://user:{_PASSWORD}@/",)),
     # Options outside their ceilings.
     "wait_over_the_ceiling": Call(options={"wait_ms": 999_999}),
     "wait_below_zero": Call(options={"wait_ms": -1}),
@@ -375,6 +378,9 @@ def _hold_rules(row: Call, got: object, core: ServerCore, log: str) -> None:
             assert not secret or secret not in log, secret
     for item in failed:
         assert str(item) not in log, "a failure's message was logged"
+        for url in row.urls:
+            password = urlsplit(url).password
+            assert not password or password not in str(item), "a failure repeats a password"
 
 
 @pytest.mark.parametrize("name", list(CALLS))

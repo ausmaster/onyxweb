@@ -22,7 +22,7 @@ from time import perf_counter
 from typing import Any
 
 import pytest
-from conftest import reloaded
+from conftest import NEEDS_SEAMS, reloaded, seam
 from onyxweb import AntiBot, Client, RenderResult
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
@@ -623,7 +623,7 @@ class Scenario:
     keeps_cookie: str | None = None  # benign cookie the judged request still sent
     drops_cookie: str | None = None  # anti-bot cookie it no longer sent
     max_s: float | None = None  # wall time of the judged fetch
-    finding: str = ""  # an open finding this scenario shows: it fails until that is fixed
+    late: bool = False  # every tab takes in the record of each document's outcome late
 
 
 _HEALED = AntiBot(vendor="akamai", kind="block", resolved=True)
@@ -745,7 +745,6 @@ SCENARIOS: dict[str, Scenario] = {
         "unusual traffic",
         _challenge("recaptcha"),
         max_s=AT_ONCE_S,
-        finding="finding 15: the captcha is taken as a wall, and reported after 2 s",
     ),
     "reports_a_refused_challenge_at_once": Scenario(
         _refused_challenge,
@@ -756,17 +755,22 @@ SCENARIOS: dict[str, Scenario] = {
         _challenge("cloudflare"),
         max_s=AT_ONCE_S,
     ),
+    "reports_a_refused_challenge_recorded_late": Scenario(
+        _refused_challenge,
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        403,
+        "Just a moment",
+        _challenge("cloudflare"),
+        max_s=AT_ONCE_S,
+        late=True,
+    ),
 }
 
 
 @pytest.mark.parametrize(
     "name",
-    [
-        pytest.param(name, marks=pytest.mark.xfail(strict=True, reason=s.finding))
-        if s.finding
-        else name
-        for name, s in SCENARIOS.items()
-    ],
+    [pytest.param(name, marks=[NEEDS_SEAMS] if s.late else []) for name, s in SCENARIOS.items()],
 )
 def test_bypass_scenario(httpserver: HTTPServer, name: str) -> None:
     """What ``bypass_anti_bot`` does with a verdict; each scenario gets a fresh cookie jar."""
@@ -777,9 +781,15 @@ def test_bypass_scenario(httpserver: HTTPServer, name: str) -> None:
     with Client(concurrency=1, **s.client) as client:
         for kwargs in s.fetches[:-1]:
             client.fetch(url, **kwargs)
-        started = perf_counter()
-        r = client.fetch(url, **s.fetches[-1])
-        elapsed = perf_counter() - started
+        if s.late:
+            seam("_late_records")(record="outcome")
+        try:
+            started = perf_counter()
+            r = client.fetch(url, **s.fetches[-1])
+            elapsed = perf_counter() - started
+        finally:
+            if s.late:
+                seam("_late_records")(record="")
     assert r.status_code == s.status
     assert s.shows in r
     assert r.anti_bot == s.verdict

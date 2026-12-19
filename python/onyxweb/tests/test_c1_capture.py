@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 import pytest
 from conftest import (
     JPEG_MAGIC,
+    NEEDS_SEAMS,
     PNG_MAGIC,
     ClientFor,
     DataUrl,
@@ -34,6 +35,7 @@ from conftest import (
     check_stored,
     clip,
     is_webp,
+    seam,
 )
 from onyxweb import Click, Fill, Hover, RenderResult, Wait
 from pytest_httpserver import HTTPServer
@@ -79,6 +81,7 @@ class Capture:
     steps: tuple[Step, ...] = (Step(),)
     client: Knobs = field(default_factory=dict)  # client knobs beside `concurrency=1`
     engines: tuple[Engine, ...] = ("shell",)
+    held_console: bool = False  # each fetch's first console line reaches its listener late
 
 
 def one(html: str, *, client: Knobs | None = None, **knobs: Any) -> Capture:
@@ -300,6 +303,12 @@ CORPUS: Final[dict[str, Capture]] = {
     ),
     # Console: the level decides what is kept; an uncaught error is an error message.
     "console_error_level": Capture({"/": _CONSOLE}),
+    # A line logged once the page has loaded reaches its listener late, and is still this fetch's.
+    "console_taken_in_late": Capture(
+        {"/": _BLANK},
+        (Step("/", {"post_load_scripts": ["console.error('m_late')"]}),),
+        held_console=True,
+    ),
     "console_warn_level": Capture({"/": _CONSOLE}, client={"capture_console_level": "warn"}),
     # Fetched 10 times on each engine: the uncaught error is thrown last, and is listed last.
     "console_all_level": Capture(
@@ -608,7 +617,10 @@ def _shown(r: RenderResult, requests: list[list[str | None]], base: str) -> dict
         pytest.param(
             (name, engine),
             id=name if engine == "shell" else f"{name}-{engine}",
-            marks=pytest.mark.xdist_group(f"{name}-{engine}"),
+            marks=[
+                pytest.mark.xdist_group(f"{name}-{engine}"),
+                *([NEEDS_SEAMS] if capture.held_console else []),
+            ],
         )
         for name, capture in CORPUS.items()
         for engine in capture.engines
@@ -624,6 +636,8 @@ def ran(request: pytest.FixtureRequest, make_httpserver: HTTPServer, client_for:
     client = client_for(engine, capture.client)
     fetched = []
     for step in capture.steps:
+        if capture.held_console:
+            seam("_hold_next_console")()
         began = perf_counter()
         result = client.fetch(base + step.path, **step.knobs)
         seconds = perf_counter() - began

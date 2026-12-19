@@ -52,7 +52,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import wraps
 from gc import collect, disable, enable, isenabled
-from ipaddress import IPv4Address, ip_address
+from ipaddress import ip_address
 from logging import DEBUG, INFO
 from re import escape, sub
 from threading import Thread, get_ident
@@ -184,12 +184,6 @@ def test_guard(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     except Refused as refusal:
         message = str(refusal)
         assert "public" in message or "http" in message, "the refusal doesn't say what to do"
-        # Python 3.13 and later print an IPv4-mapped address dotted, 3.11 in hex.
-        message = sub(
-            r"\(::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\)",
-            lambda m: f"(::ffff:{IPv4Address(int(m[1], 16) << 16 | int(m[2], 16))})",
-            message,
-        )
         shown: dict[str, Any] = {"refused": refusal.code, "message": message}
     else:
         shown = {"refused": None}

@@ -25,7 +25,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 import pytest
-from onyxweb import Client, RenderResult
+from onyxweb import Client, RenderResult, _onyxweb
 from pytest_httpserver import HTTPServer
 
 if TYPE_CHECKING:
@@ -55,6 +55,24 @@ def client_for() -> Iterator[ClientFor]:
 
 GOLDEN: Final[Path] = Path(__file__).parent / "golden"  # stored outputs, 1 directory a contract
 CLIP: Final[int] = 2000  # a longer string is stored as its head, its length and its hash
+
+# The fault injectors exist only in a build with the cargo feature `test-seams`, as CI's and
+# the gate's builds are. A release build leaves them out, and the inputs that drive them skip.
+SEAMS: Final[bool] = hasattr(_onyxweb, "_hold_handover")
+# The gate and CI set it, so a build without the injectors fails there instead of skipping.
+SEAMS_REQUIRED: Final[bool] = bool(environ.get("REQUIRE_TEST_SEAMS"))
+NEEDS_SEAMS: Final = pytest.mark.skipif(
+    not SEAMS and not SEAMS_REQUIRED,
+    reason="needs a build with the cargo feature test-seams",
+)
+
+
+def seam(name: str) -> Callable[..., Any]:
+    """Look up a fault injector of a build with the cargo feature `test-seams`."""
+    if not SEAMS:
+        pytest.fail("REQUIRE_TEST_SEAMS is set, but this build lacks the cargo feature test-seams")
+    found: Callable[..., Any] = getattr(_onyxweb, name)
+    return found
 
 
 def clip(value: object) -> object:

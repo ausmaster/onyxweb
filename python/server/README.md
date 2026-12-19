@@ -47,7 +47,7 @@ A failure is `{"error": {"kind": ..., "message": ..., "url": ...}}` with a statu
 
 | Status | Kinds |
 |---|---|
-| 400 | `invalid_url`, `invalid_config`, `post_load_script`, `refused_url` (a URL the server refuses to fetch), `refused_option` (an option out of bounds), `refused_field` |
+| 400 | `invalid_url`, `invalid_config`, `post_load_script`, `action_failed`, `refused_url` (a URL the server refuses to fetch), `refused_option` (an option out of bounds), `refused_field` |
 | 401 | `unauthorized` |
 | 413 | `too_large` |
 | 422 | `invalid_request` (a body that is not a JSON object, or a missing or unknown field) |

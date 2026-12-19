@@ -67,6 +67,7 @@ STATUS: Final = {
     "invalid_url": 400,
     "invalid_config": 400,
     "post_load_script": 400,
+    "action_failed": 400,
     "chrome_not_found": 503,
     "launch_failed": 503,
     "chrome_exited": 503,

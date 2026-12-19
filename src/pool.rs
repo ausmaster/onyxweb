@@ -163,9 +163,8 @@ struct ExtraInfoRs {
     headers: Vec<(String, String)>,
 }
 
-/// Per-tab response tracking, guarded by one mutex so the `responseReceived`
-/// and `responseReceivedExtraInfo` listener tasks (plus `acquire`) can never
-/// race on lock ordering.
+/// Per-tab response tracking, guarded by one mutex so the document recorder and `acquire`
+/// can never race on lock ordering.
 #[derive(Default)]
 pub struct ResponseState {
     /// Current fetch's main-doc response (None until headers arrive).
@@ -180,15 +179,13 @@ pub struct ResponseState {
     pending_extra: HashMap<(String, u16), ExtraInfoRs>,
     /// Main-document redirect hops for the current fetch, in order.
     redirects: Vec<RedirectHopRs>,
-    /// Main-document network failure (DNS, connection refused, ...), if any.
-    nav_error: Option<String>,
     /// The status of the last main-document response this fetch saw, from
     /// `responseReceivedExtraInfo` — which arrives even when Chrome then aborts the load over
     /// an empty-bodied error, where `responseReceived` never fires. Read only when a failure
     /// is that abort, so an ordinary fetch's status here is never mistaken for a cause.
     main_doc_status: Option<u16>,
-    /// Frame id per in-flight Document request. `loadingFailed` carries no
-    /// frame, so this is how a failed subframe is told from the main document.
+    /// Frame id per in-flight Document request. `responseReceivedExtraInfo` carries no frame, so
+    /// this is how the main document's status is told from a subframe's.
     doc_frames: HashMap<String, String>,
 }
 
@@ -224,9 +221,9 @@ pub struct PooledPage {
     /// context-scoped cookie/storage clears.
     pub browser_context_id: BrowserContextId,
     pub console_messages: Arc<Mutex<Vec<ConsoleMessageRs>>>,
-    /// One per console-message listener: a request sent here is answered once that listener has
-    /// taken in every event already sent to it.
-    pub console_listeners: Vec<mpsc::UnboundedSender<oneshot::Sender<()>>>,
+    /// One per task that records Chrome's events for this tab. A request sent here is answered
+    /// once that task has taken in every event already sent to it.
+    pub recorders: Vec<mpsc::UnboundedSender<oneshot::Sender<()>>>,
     /// Main-doc response tracking (current + previous response, staged
     /// extraInfo). Populated by the `responseReceived` /
     /// `responseReceivedExtraInfo` listeners; see `ResponseState`.
@@ -259,7 +256,6 @@ impl PooledPage {
     /// same-doc navs (each leaving `main` unset) all see the document's original response.
     /// `pending_extra` is always cleared — it's per-fetch staging.
     pub fn start_fetch(&self) {
-        self.console_messages.lock().clear();
         let mut rs = self.response.lock();
         if rs.main.is_some() {
             rs.prev = rs.main.take();
@@ -267,7 +263,6 @@ impl PooledPage {
         rs.pending_extra.clear();
         rs.doc_frames.clear();
         rs.redirects.clear();
-        rs.nav_error = None;
         rs.main_doc_status = None;
     }
 }
@@ -502,7 +497,7 @@ impl PageGuard {
 
     /// Start a fetch on this tab: drop what the previous fetch staged, exactly as handing the tab
     /// out from the pool does. A session holds its tab across fetches, so it must do this itself or
-    /// a failure's `nav_error` would be read again as the next fetch's own.
+    /// a fetch's status and redirects would be read again as the next fetch's own.
     pub fn start_fetch(&self) {
         self.page.as_ref().expect("guard drained").start_fetch();
     }
@@ -551,24 +546,39 @@ impl PageGuard {
             .clone()
     }
 
-    /// Wait until the console listeners have taken in every event Chrome sent before this call.
+    /// Wait until this tab's recorders have taken in every event Chrome sent before this call.
     ///
-    /// Chrome's events reach a listener's queue in the order they were sent, but each listener
-    /// takes them in on its own task. A page that has loaded may still have console lines queued,
-    /// and a clear made before they are taken in would miss them.
-    pub async fn take_in_console(&self) {
+    /// Chrome's events reach a recorder's queue in the order they were sent, but each recorder
+    /// takes them in on its own task. A page that has loaded may still have records queued: its
+    /// last console lines, or the failure or status of its document. A read made before they are
+    /// taken in would miss them, and a clear would let them land after it.
+    async fn take_in(&self) {
         #[cfg(feature = "test-seams")]
-        crate::seams::console_read();
-        for listener in &self.page.as_ref().expect("guard drained").console_listeners {
+        crate::seams::taken_in();
+        for recorder in &self.page.as_ref().expect("guard drained").recorders {
             let (done, taken) = oneshot::channel();
-            if listener.send(done).is_ok() {
+            if recorder.send(done).is_ok() {
                 let _ = taken.await;
             }
         }
     }
 
-    /// Latest main-doc response snapshot. None if no response has arrived yet.
-    pub fn main_response(&self) -> Option<MainResponseRs> {
+    /// Take this fetch's console lines, once every queued line is taken in.
+    pub async fn take_console(&self) -> Vec<ConsoleMessageRs> {
+        self.take_in().await;
+        std::mem::take(&mut *self.console_messages().lock())
+    }
+
+    /// Drop every console line, once every queued line is taken in, so none lands after.
+    pub async fn clear_console(&self) {
+        self.take_in().await;
+        self.console_messages().lock().clear();
+    }
+
+    /// Latest main-doc response snapshot, once every queued record is taken in. None if no
+    /// response has arrived.
+    pub async fn main_response(&self) -> Option<MainResponseRs> {
+        self.take_in().await;
         self.page
             .as_ref()
             .expect("guard drained")
@@ -591,8 +601,10 @@ impl PageGuard {
             .clone()
     }
 
-    /// Main-document redirect hops observed during the current fetch, in order.
-    pub fn redirects(&self) -> Vec<RedirectHopRs> {
+    /// Main-document redirect hops observed during the current fetch, in order, once every
+    /// queued record is taken in.
+    pub async fn redirects(&self) -> Vec<RedirectHopRs> {
+        self.take_in().await;
         self.page
             .as_ref()
             .expect("guard drained")
@@ -602,22 +614,12 @@ impl PageGuard {
             .clone()
     }
 
-    /// Main-document network failure recorded during this fetch, if any.
-    pub fn nav_error(&self) -> Option<String> {
-        self.page
-            .as_ref()
-            .expect("guard drained")
-            .response
-            .lock()
-            .nav_error
-            .clone()
-    }
-
     /// The origin's own status for the main document this fetch requested, when Chrome
     /// reported one — the cause behind a navigation it aborted. `None` for a failure no
     /// response preceded (DNS, connection refused), so an origin refusal is told from a
-    /// browser fault rather than assumed.
-    pub fn main_doc_status(&self) -> Option<u16> {
+    /// browser fault rather than assumed. Read once every queued record is taken in.
+    pub async fn main_doc_status(&self) -> Option<u16> {
+        self.take_in().await;
         self.page
             .as_ref()
             .expect("guard drained")
@@ -888,7 +890,7 @@ async fn open_page(
     // HTTP status. The level filter is captured at page creation; a runtime
     // config change recreates the tab, so an update reaches the next fetch.
     let console_messages: Arc<Mutex<Vec<ConsoleMessageRs>>> = Arc::new(Mutex::new(Vec::new()));
-    let mut console_listeners = Vec::with_capacity(2);
+    let mut recorders = Vec::with_capacity(3);
     // Seed from the live frame tree: the tab's first `about:blank` navigation
     // happens before these listeners attach, so frameNavigated alone would leave
     // this unset for the first fetch.
@@ -905,8 +907,8 @@ async fn open_page(
     let level = base.capture_console_level;
     {
         use chromiumoxide::cdp::browser_protocol::network::{
-            EventLoadingFailed, EventRequestWillBeSent, EventResponseReceived,
-            EventResponseReceivedExtraInfo, ResourceType,
+            EventRequestWillBeSent, EventResponseReceived, EventResponseReceivedExtraInfo,
+            ResourceType,
         };
         use chromiumoxide::cdp::browser_protocol::page::{
             DialogType, EventJavascriptDialogOpening, HandleJavaScriptDialogParams,
@@ -925,7 +927,7 @@ async fn open_page(
             .await
             .map_err(OnyxError::from)?;
         let (asks, mut asked) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
-        console_listeners.push(asks);
+        recorders.push(asks);
         tokio::spawn(async move {
             loop {
                 let evt = tokio::select! {
@@ -1003,7 +1005,7 @@ async fn open_page(
             .await
             .map_err(OnyxError::from)?;
         let (asks, mut asked) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
-        console_listeners.push(asks);
+        recorders.push(asks);
         tokio::spawn(async move {
             loop {
                 let evt = tokio::select! {
@@ -1038,160 +1040,145 @@ async fn open_page(
             }
         });
 
-        // Overwrite on every Document response so redirects end with the
-        // final response. Fires before DCL/load, much earlier than
-        // wait_for_navigation_response would. Headers from responseReceived are
-        // the parsed set (no Set-Cookie); if the matching extraInfo already
-        // arrived we upgrade to its raw headers + verbatim wire text.
-        let resp_cl = response.clone();
-        let main_frame_for_resp = main_frame_id.clone();
-        let mut resp_stream = page
-            .event_listener::<EventResponseReceived>()
-            .await
-            .map_err(OnyxError::from)?;
-        tokio::spawn(async move {
-            while let Some(evt) = resp_stream.next().await {
-                let is_main_frame = evt
-                    .frame_id
-                    .as_ref()
-                    .zip(main_frame_for_resp.lock().as_ref())
-                    .is_some_and(|(f, m)| f.inner() == m);
-                if matches!(evt.r#type, ResourceType::Document) && is_main_frame {
-                    let resp = &evt.response;
-                    let rid = evt.request_id.inner().clone();
-                    let status = resp.status as u16;
-                    let cert_info = resp.security_details.as_ref().map(|sd| CertInfoRs {
-                        common_name: sd.subject_name.clone(),
-                        sans: sd.san_list.clone(),
-                        issuer: sd.issuer.clone(),
-                        valid_from: *sd.valid_from.inner(),
-                        valid_to: *sd.valid_to.inner(),
-                    });
-                    let mut mr = MainResponseRs {
-                        status,
-                        status_text: resp.status_text.clone(),
-                        mime_type: resp.mime_type.clone(),
-                        protocol: resp.protocol.clone().unwrap_or_default(),
-                        remote_ip: resp.remote_ip_address.clone(),
-                        remote_port: resp.remote_port.map(|p| p as u16),
-                        request_id: rid.clone(),
-                        headers: headers_to_vec(&resp.headers),
-                        cert_info,
-                    };
-                    let mut rs = resp_cl.lock();
-                    // Only take the extraInfo for THIS response (same id AND
-                    // status) — never an intermediate redirect hop's.
-                    if let Some(ei) = rs.pending_extra.remove(&(rid, status)) {
-                        mr.headers = ei.headers;
-                    }
-                    rs.main = Some(mr);
-                }
-            }
-        });
-
-        // responseReceivedExtraInfo — the raw headers (incl. Set-Cookie) and,
-        // for HTTP/1.x, the verbatim wire header block. Fires for every
-        // request in either order relative to responseReceived, so: if it's
-        // the current main-doc request, merge in; if the main doc isn't known
-        // yet, stage by request id; otherwise (a subresource) drop it.
-        let extra_cl = response.clone();
-        let main_frame_for_extra = main_frame_id.clone();
-        let mut extra_stream = page
-            .event_listener::<EventResponseReceivedExtraInfo>()
-            .await
-            .map_err(OnyxError::from)?;
-        tokio::spawn(async move {
-            while let Some(evt) = extra_stream.next().await {
-                let rid = evt.request_id.inner().clone();
-                let status = evt.status_code as u16;
-                let ei = ExtraInfoRs {
-                    headers: headers_to_vec(&evt.headers),
-                };
-                // Read the main frame before taking the response lock. This event arrives even
-                // when Chrome then aborts the load over an empty-bodied error — the one case
-                // where `responseReceived` never fires and the status would otherwise be lost.
-                let main = main_frame_for_extra.lock().clone();
-                let mut rs = extra_cl.lock();
-                if rs.doc_frames.get(&rid) == main.as_ref() {
-                    rs.main_doc_status = Some(status);
-                }
-                match rs.main.as_mut() {
-                    // Same request AND same status → this is the final
-                    // response's extraInfo; merge it in.
-                    Some(mr) if mr.request_id == rid && mr.status == status => {
-                        mr.headers = ei.headers;
-                    }
-                    // Same request, different status → an intermediate redirect
-                    // hop for a response we already have; ignore it.
-                    Some(mr) if mr.request_id == rid => {}
-                    // A subresource we don't track; ignore.
-                    Some(_) => {}
-                    // Main-doc response not seen yet; stage by (id, status).
-                    None => {
-                        rs.pending_extra.insert((rid, status), ei);
-                    }
-                }
-            }
-        });
-
-        // Network.requestWillBeSent — a present `redirectResponse` means the
-        // previous request in this chain was redirected. For the main document
-        // (type Document) we record each hop (url, status, remote ip) in order,
-        // giving callers the full redirect chain (matches blasthttp).
-        let redir_cl = response.clone();
-        let main_frame_for_req = main_frame_id.clone();
+        // The main document's records, taken in by 1 task in the order Chrome sent them. Its
+        // status is found by the request `requestWillBeSent` records, so that stream is polled
+        // first: no status is taken in before the request it names.
+        let doc_cl = response.clone();
+        let main_frame_for_doc = main_frame_id.clone();
         let mut req_stream = page
             .event_listener::<EventRequestWillBeSent>()
             .await
             .map_err(OnyxError::from)?;
-        tokio::spawn(async move {
-            while let Some(evt) = req_stream.next().await {
-                if !matches!(evt.r#type, Some(ResourceType::Document)) {
-                    continue;
-                }
-                if let Some(fid) = &evt.frame_id {
-                    redir_cl
-                        .lock()
-                        .doc_frames
-                        .insert(evt.request_id.inner().clone(), fid.inner().clone());
-                }
-                let is_main_frame = evt
-                    .frame_id
-                    .as_ref()
-                    .zip(main_frame_for_req.lock().as_ref())
-                    .is_some_and(|(f, m)| f.inner() == m);
-                if let Some(resp) = &evt.redirect_response
-                    && is_main_frame
-                {
-                    redir_cl.lock().redirects.push(RedirectHopRs {
-                        url: resp.url.clone(),
-                        status: resp.status as u16,
-                        remote_ip: resp.remote_ip_address.clone(),
-                    });
-                }
-            }
-        });
-
-        // Network.loadingFailed — a main-document failure (DNS, connection
-        // refused). Skips intentional aborts; capture_page surfaces it since the
-        // error page otherwise fires a lifecycle event and looks like success.
-        // Subframe documents fail routinely (blocked trackers, dead embeds) and
-        // must not fail the parent page, so the frame is checked first.
-        let fail_cl = response.clone();
-        let main_frame_for_fail = main_frame_id.clone();
-        let mut fail_stream = page
-            .event_listener::<EventLoadingFailed>()
+        let mut resp_stream = page
+            .event_listener::<EventResponseReceived>()
             .await
             .map_err(OnyxError::from)?;
+        let mut extra_stream = page
+            .event_listener::<EventResponseReceivedExtraInfo>()
+            .await
+            .map_err(OnyxError::from)?;
+        let (asks, mut asked) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
+        recorders.push(asks);
         tokio::spawn(async move {
-            while let Some(evt) = fail_stream.next().await {
-                if matches!(evt.r#type, ResourceType::Document) && evt.canceled != Some(true) {
-                    let mut rs = fail_cl.lock();
-                    let failed_frame = rs.doc_frames.get(evt.request_id.inner()).cloned();
-                    let main = main_frame_for_fail.lock().clone();
-                    if failed_frame.is_some() && failed_frame == main {
-                        rs.nav_error = Some(evt.error_text.clone());
+            loop {
+                tokio::select! {
+                    biased;
+                    // Network.requestWillBeSent — a present `redirectResponse` means the
+                    // previous request in this chain was redirected. For the main document
+                    // (type Document) we record each hop (url, status, remote ip) in order,
+                    // giving callers the full redirect chain (matches blasthttp).
+                    Some(evt) = req_stream.next() => {
+                        if !matches!(evt.r#type, Some(ResourceType::Document)) {
+                            continue;
+                        }
+                        #[cfg(feature = "test-seams")]
+                        crate::seams::record_late(crate::seams::REQUEST).await;
+                        if let Some(fid) = &evt.frame_id {
+                            doc_cl
+                                .lock()
+                                .doc_frames
+                                .insert(evt.request_id.inner().clone(), fid.inner().clone());
+                        }
+                        let is_main_frame = evt
+                            .frame_id
+                            .as_ref()
+                            .zip(main_frame_for_doc.lock().as_ref())
+                            .is_some_and(|(f, m)| f.inner() == m);
+                        if let Some(resp) = &evt.redirect_response
+                            && is_main_frame
+                        {
+                            doc_cl.lock().redirects.push(RedirectHopRs {
+                                url: resp.url.clone(),
+                                status: resp.status as u16,
+                                remote_ip: resp.remote_ip_address.clone(),
+                            });
+                        }
                     }
+                    // Overwrite on every Document response so redirects end with the
+                    // final response. Fires before DCL/load, much earlier than
+                    // wait_for_navigation_response would. Headers from responseReceived are
+                    // the parsed set (no Set-Cookie); if the matching extraInfo already
+                    // arrived we upgrade to its raw headers + verbatim wire text.
+                    Some(evt) = resp_stream.next() => {
+                        let is_main_frame = evt
+                            .frame_id
+                            .as_ref()
+                            .zip(main_frame_for_doc.lock().as_ref())
+                            .is_some_and(|(f, m)| f.inner() == m);
+                        if matches!(evt.r#type, ResourceType::Document) && is_main_frame {
+                            let resp = &evt.response;
+                            let rid = evt.request_id.inner().clone();
+                            let status = resp.status as u16;
+                            let cert_info = resp.security_details.as_ref().map(|sd| CertInfoRs {
+                                common_name: sd.subject_name.clone(),
+                                sans: sd.san_list.clone(),
+                                issuer: sd.issuer.clone(),
+                                valid_from: *sd.valid_from.inner(),
+                                valid_to: *sd.valid_to.inner(),
+                            });
+                            let mut mr = MainResponseRs {
+                                status,
+                                status_text: resp.status_text.clone(),
+                                mime_type: resp.mime_type.clone(),
+                                protocol: resp.protocol.clone().unwrap_or_default(),
+                                remote_ip: resp.remote_ip_address.clone(),
+                                remote_port: resp.remote_port.map(|p| p as u16),
+                                request_id: rid.clone(),
+                                headers: headers_to_vec(&resp.headers),
+                                cert_info,
+                            };
+                            let mut rs = doc_cl.lock();
+                            // Only take the extraInfo for THIS response (same id AND
+                            // status) — never an intermediate redirect hop's.
+                            if let Some(ei) = rs.pending_extra.remove(&(rid, status)) {
+                                mr.headers = ei.headers;
+                            }
+                            rs.main = Some(mr);
+                        }
+                    }
+                    // responseReceivedExtraInfo — the raw headers (incl. Set-Cookie) and,
+                    // for HTTP/1.x, the verbatim wire header block. It fires for every request,
+                    // before or after responseReceived. The current main-doc request's is merged
+                    // in, one whose main doc is not known yet is staged by request id, and a
+                    // subresource's is dropped.
+                    Some(evt) = extra_stream.next() => {
+                        #[cfg(feature = "test-seams")]
+                        crate::seams::record_late(crate::seams::OUTCOME).await;
+                        let rid = evt.request_id.inner().clone();
+                        let status = evt.status_code as u16;
+                        let ei = ExtraInfoRs {
+                            headers: headers_to_vec(&evt.headers),
+                        };
+                        // Read the main frame before taking the response lock. This event
+                        // arrives even when Chrome then aborts the load over an empty-bodied
+                        // error. That is the one case where `responseReceived` never fires, and
+                        // the status would otherwise be lost.
+                        let main = main_frame_for_doc.lock().clone();
+                        let mut rs = doc_cl.lock();
+                        if rs.doc_frames.get(&rid) == main.as_ref() {
+                            rs.main_doc_status = Some(status);
+                        }
+                        match rs.main.as_mut() {
+                            // Same request AND same status → this is the final
+                            // response's extraInfo; merge it in.
+                            Some(mr) if mr.request_id == rid && mr.status == status => {
+                                mr.headers = ei.headers;
+                            }
+                            // Same request, different status → an intermediate redirect
+                            // hop for a response we already have; ignore it.
+                            Some(mr) if mr.request_id == rid => {}
+                            // A subresource we don't track; ignore.
+                            Some(_) => {}
+                            // Main-doc response not seen yet; stage by (id, status).
+                            None => {
+                                rs.pending_extra.insert((rid, status), ei);
+                            }
+                        }
+                    }
+                    Some(done) = asked.recv() => {
+                        let _ = done.send(());
+                    }
+                    else => break,
                 }
             }
         });
@@ -1266,7 +1253,7 @@ async fn open_page(
         page,
         browser_context_id: browser_context_id.clone(),
         console_messages,
-        console_listeners,
+        recorders,
         response,
         current_url,
         poisoned: AtomicBool::new(false),

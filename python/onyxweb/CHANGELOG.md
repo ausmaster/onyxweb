@@ -5,6 +5,12 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 
 ## [Unreleased]
 
+### Changed
+- When Chrome refuses an action with `on_error="abort"`, the error's `.kind` is
+  `action_failed`. That covers a selector that matches nothing, or an element that cannot take
+  the action. It was `cdp`, which names a fault of the browser. A transport fault during an
+  action stays `cdp`.
+
 ### Fixed
 - A query on an element (`query`, `query_one`, `find`, `find_all`) reads the page's own parse.
   Before, it parsed the element's markup again, away from its parent. A table's rows and
@@ -23,6 +29,19 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 - A client's own init script also runs on the blank page a tab goes to between fetches. A line
   it logged there could reach the next page's console. The tab now takes in every queued
   console line before it clears them.
+- A navigation Chrome could not complete sometimes came back as Chrome's own error page, with
+  status 0, instead of raising. A refused connection then raised nothing. The failure is now
+  read from Chrome's answer to the navigation, so it always raises with its own kind.
+- On full Chrome, an error status sent with no body sometimes failed as `cdp` with no status.
+  It fails as `http_status`, with the origin's status.
+- A console line logged near the end of a fetch could be missing from its result. A fetch now
+  takes in every queued line before it returns.
+- A fetch that continues its page with `hash_navigation="continue"` dropped the lines the page
+  logged before it without taking in the queued ones first. A line still queued could reach
+  its console. Every fetch now clears the console in 1 place, after taking in what is queued.
+- With `bypass_anti_bot`, a reCAPTCHA or hCaptcha challenge whose prompt sits in its
+  cross-origin frame was taken as a wall. It was reported after the 2 s a wall is given to
+  move. It is now reported as an interactive captcha at once.
 
 ### Changed
 - `ConsoleMessage.timestamp` is Chrome's own time for the call or the error. Before, it was
