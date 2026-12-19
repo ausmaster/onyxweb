@@ -536,10 +536,12 @@ class Install:
     serves: Literal["build", "nothing", "garbage", "escape"] = "build"
     fails: str = ""  # what the error says, for an install that must fail
     platform: str = PLATFORM
+    alone: bool = False  # nothing at all sits in the platform directory before
 
 
 INSTALLS: Final[dict[str, Install]] = {
-    "nothing_installed": Install(binary=None, marker=None),
+    # A first install: not even the platform directory exists yet.
+    "nothing_installed": Install(binary=None, marker=None, alone=True),
     "the_pinned_build": Install(),
     "an_older_build": Install(marker="1.0.0.0"),
     "a_build_that_recorded_nothing": Install(marker=None),
@@ -584,6 +586,8 @@ def test_install(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> 
     home = tmp_path / install.platform
     own = (sub + "/") if sub else ""
     foreign = {"wrapper/onyxweb_wrapper": b"WRAPPER", Path(other[2], other[1]).as_posix(): b"OTHER"}
+    if install.alone:
+        foreign = {}
     before = dict(foreign)
     if install.binary is not None:
         before |= {own + binary: install.binary, own + "old.pak": b"STALE"}
