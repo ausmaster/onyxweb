@@ -271,8 +271,6 @@ _VALID_PATTERNS: Final[list[str]] = [
     "data:*",
     "*:*",
 ]
-# Python forbids a key twice across ** spreads, so a caller merges the dict first.
-_OVERRIDE: Final[str] = "shell.stealth.BASIC with user_agent pre-merged"
 PRESETS: Final[dict[str, dict[str, Any]]] = {
     "shell.stealth.BASIC": shell.stealth.BASIC,
     "shell.stealth.FINGERPRINT": shell.stealth.FINGERPRINT,
@@ -280,7 +278,6 @@ PRESETS: Final[dict[str, dict[str, Any]]] = {
     "shell.archival.FULL_PAGE": shell.archival.FULL_PAGE,
     # Real Chrome is the stealth, so the full preset ships no patches and no UA override.
     "full.stealth.BASIC": full.stealth.BASIC,
-    _OVERRIDE: {**shell.stealth.BASIC, "user_agent": "MyBot/9.9"},
 }
 FORBIDDEN: Final[tuple[str, ...]] = (
     "Cookie",
@@ -530,7 +527,7 @@ def test_tables() -> None:
     assert set(FLAT_KWARGS) == {"viewport", "scripts", *_TOP_LEVEL_KWARGS, *_FLAT_KWARG_PATHS}
     assert {_field_path(k) for k in LAUNCH_ONLY_KWARGS} == set(_LAUNCH_ONLY_FIELDS)
     assert {h.lower() for h in FORBIDDEN} == set(_FORBIDDEN_HEADERS)
-    assert set(PRESETS) - {_OVERRIDE} == _shipped_presets()
+    assert set(PRESETS) == _shipped_presets()
 
 
 # A page that shows every knob below: an image to block, a console.log, and an open shadow
@@ -565,8 +562,9 @@ _PROBE_META: Final[dict[str, Any]] = {
 }
 _PROBE_SCRIPTS: Final[dict[str, Any]] = {
     "on_new_document": ["window.__newdoc = 'ran'"],
-    "on_dom_content_loaded": ["window.__dcl = 'ran'"],
-    "on_load": ["window.__load = 'ran'"],
+    # Each timed script records the document's state when it ran, which names its event.
+    "on_dom_content_loaded": ["window.__dcl = document.readyState"],
+    "on_load": ["window.__load = document.readyState"],
     # Runs before <html> exists, so it marks the shared DOM once the document is parsed.
     "isolated_world": [
         "window.__iso = 'ran';"
