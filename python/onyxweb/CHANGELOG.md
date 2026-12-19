@@ -20,6 +20,9 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
   dumped Chrome's whole record of the throw, with an id that changed on every run.
 - `onyxweb.testing.FakeSession` works in `async with`, as `AsyncSession` does. Before,
   `async with fake.session()` raised a `TypeError`.
+- A client's own init script also runs on the blank page a tab goes to between fetches. A line
+  it logged there could reach the next page's console. The tab now takes in every queued
+  console line before it clears them.
 
 ### Changed
 - `ConsoleMessage.timestamp` is Chrome's own time for the call or the error. Before, it was
