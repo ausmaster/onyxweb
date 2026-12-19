@@ -632,6 +632,29 @@ async def _slow_to_leave(kit: Kit, engine: Engine) -> dict[str, object]:
     return {"next_page_left": "left" in after}
 
 
+# Logs once its held request lands, after the fetch that loaded it has returned.
+_LOGS_LATER = (
+    f"<html><head>{_NO_ICON}</head><body><p>kept</p><script>"
+    "fetch('/held.png').then(() => console.error('BETWEEN'))"
+    "</script></body></html>"
+)
+
+
+def _line_between_fetches(kit: Kit, engine: Engine) -> dict[str, object]:
+    """Fetch a page that logs between fetches, then continue it with a hash-only fetch."""
+    kit.server.expect_request("/logs_later").respond_with_data(
+        _LOGS_LATER, content_type="text/html"
+    )
+    with Client(concurrency=1, engine=engine, hash_navigation="continue") as client:
+        first = client.fetch(kit.url("/logs_later"))
+        sleep(HELD_S + 0.5)
+        second = client.fetch(kit.url("/logs_later") + "#after")
+    return {
+        "first": [m.text for m in first.console_messages],
+        "second": [m.text for m in second.console_messages],
+    }
+
+
 # `localStorage` belongs to 1 tab's browser context and survives a fetch, so a page that reads
 # it names the tab it landed on. Written by 1 page, read by the next.
 _SESSION_MARK = (
@@ -799,6 +822,7 @@ SCENARIOS: dict[str, Scenario] = {
         _cut_page, {"whole_page_asks": True, "cut_page_asks": False}
     ),
     "page_slow_to_leave": Scenario(_slow_to_leave, {"next_page_left": True}),
+    "line_logged_between_fetches": Scenario(_line_between_fetches, {"first": [], "second": []}),
     "session_cut": Scenario(_session_cut, {"session_reads": "from-this-tab", "header_sent": None}),
     "session_cut_with_every_tab_in_use": Scenario(
         _session_cut_with_every_tab_in_use,

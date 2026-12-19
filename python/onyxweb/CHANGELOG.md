@@ -36,6 +36,9 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
   It fails as `http_status`, with the origin's status.
 - A console line logged near the end of a fetch could be missing from its result. A fetch now
   takes in every queued line before it returns.
+- A fetch that continues its page with `hash_navigation="continue"` dropped the lines the page
+  logged before it without taking in the queued ones first. A line still queued could reach
+  its console. Every fetch now clears the console in 1 place, after taking in what is queued.
 
 ### Changed
 - `ConsoleMessage.timestamp` is Chrome's own time for the call or the error. Before, it was

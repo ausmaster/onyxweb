@@ -256,7 +256,6 @@ impl PooledPage {
     /// same-doc navs (each leaving `main` unset) all see the document's original response.
     /// `pending_extra` is always cleared — it's per-fetch staging.
     pub fn start_fetch(&self) {
-        self.console_messages.lock().clear();
         let mut rs = self.response.lock();
         if rs.main.is_some() {
             rs.prev = rs.main.take();

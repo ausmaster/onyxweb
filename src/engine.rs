@@ -335,9 +335,10 @@ pub async fn capture_page(
                 // which on a shared pool is another caller's page, query string and all.
                 log::trace!(target: "onyxweb::engine", "[{url}] stage=reset-from");
                 leave_for_blank(page).await?;
-                // The blank page ran the tab's init scripts; what they logged isn't this page's.
-                guard.clear_console().await;
             }
+            // What the tab logged before this fetch is not this page's. That covers a kept
+            // document's lines between fetches, and the init scripts' lines on the blank page.
+            guard.clear_console().await;
             // Outside the block above, so a tab's first fetch and a continued hash navigation
             // both name the stage they reached.
             log::trace!(target: "onyxweb::engine", "[{url}] stage=navigate");
