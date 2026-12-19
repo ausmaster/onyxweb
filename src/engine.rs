@@ -528,11 +528,7 @@ pub async fn capture_page(
                         // says as much — so report it now instead of spending the whole budget.
                         // A page that is holding a control closed is still working, and is
                         // given the wait.
-                        if !pressed
-                            && !moved
-                            && held.is_empty()
-                            && wait_start.elapsed() >= WALL_PROBE_TIMEOUT
-                        {
+                        if !moved && held.is_empty() && wait_start.elapsed() >= WALL_PROBE_TIMEOUT {
                             log::debug!(
                                 target: "onyxweb::engine",
                                 "[{url}] {vendor} challenge never moved and offers no control — \
