@@ -282,12 +282,10 @@ pub async fn capture_page(
             for (k, v) in &per_shot.extra_headers {
                 headers_map.insert(k.clone(), v.clone());
             }
-            // Lift `Referer` (case-insensitive) out of the merged headers map.
-            // Setting Referer via Network.setExtraHTTPHeaders is rejected by
-            // chromium with ERR_BLOCKED_BY_CLIENT for cross-origin values (W3C
-            // Referrer Policy enforcement at the URL loader). The supported
-            // path is `Page.navigate` with the `referrer` parameter, applied
-            // below.
+            // Lift `Referer` (case-insensitive) out of the merged headers map. Left there, it
+            // would go out on every request the page makes, its images included, in place of
+            // the page's own URL. `Page.navigate`'s `referrer` parameter, applied below, sends
+            // it on the document request alone.
             let mut referrer: Option<String> = None;
             let referer_keys: Vec<String> = headers_map
                 .keys()
