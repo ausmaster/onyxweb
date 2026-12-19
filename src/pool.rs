@@ -32,7 +32,7 @@ use chromiumoxide::cdp::browser_protocol::target::{
 use chromiumoxide::{Browser, Page};
 use futures::StreamExt;
 use parking_lot::{Mutex, RwLock};
-use tokio::sync::{OwnedSemaphorePermit, RwLock as BrowserLock, Semaphore, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, RwLock as BrowserLock, Semaphore, mpsc, oneshot};
 
 use crate::config::{CaptureConsoleLevel, ClientConfigRs, UserAgentMetadataRs};
 use crate::error::{OnyxError, Result};
@@ -224,6 +224,9 @@ pub struct PooledPage {
     /// context-scoped cookie/storage clears.
     pub browser_context_id: BrowserContextId,
     pub console_messages: Arc<Mutex<Vec<ConsoleMessageRs>>>,
+    /// One per console-message listener: a request sent here is answered once that listener has
+    /// taken in every event already sent to it.
+    pub console_listeners: Vec<mpsc::UnboundedSender<oneshot::Sender<()>>>,
     /// Main-doc response tracking (current + previous response, staged
     /// extraInfo). Populated by the `responseReceived` /
     /// `responseReceivedExtraInfo` listeners; see `ResponseState`.
@@ -548,6 +551,22 @@ impl PageGuard {
             .clone()
     }
 
+    /// Wait until the console listeners have taken in every event Chrome sent before this call.
+    ///
+    /// Chrome's events reach a listener's queue in the order they were sent, but each listener
+    /// takes them in on its own task. A page that has loaded may still have console lines queued,
+    /// and a clear made before they are taken in would miss them.
+    pub async fn take_in_console(&self) {
+        #[cfg(feature = "test-seams")]
+        crate::seams::console_read();
+        for listener in &self.page.as_ref().expect("guard drained").console_listeners {
+            let (done, taken) = oneshot::channel();
+            if listener.send(done).is_ok() {
+                let _ = taken.await;
+            }
+        }
+    }
+
     /// Latest main-doc response snapshot. None if no response has arrived yet.
     pub fn main_response(&self) -> Option<MainResponseRs> {
         self.page
@@ -869,6 +888,7 @@ async fn open_page(
     // HTTP status. The level filter is captured at page creation; a runtime
     // config change recreates the tab, so an update reaches the next fetch.
     let console_messages: Arc<Mutex<Vec<ConsoleMessageRs>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut console_listeners = Vec::with_capacity(2);
     // Seed from the live frame tree: the tab's first `about:blank` navigation
     // happens before these listeners attach, so frameNavigated alone would leave
     // this unset for the first fetch.
@@ -904,8 +924,21 @@ async fn open_page(
             .event_listener::<EventConsoleApiCalled>()
             .await
             .map_err(OnyxError::from)?;
+        let (asks, mut asked) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
+        console_listeners.push(asks);
         tokio::spawn(async move {
-            while let Some(evt) = console_stream.next().await {
+            loop {
+                let evt = tokio::select! {
+                    biased;
+                    evt = console_stream.next() => match evt {
+                        Some(evt) => evt,
+                        None => break,
+                    },
+                    Some(done) = asked.recv() => {
+                        let _ = done.send(());
+                        continue;
+                    }
+                };
                 // We only surface six standard methods; ``dir``, ``table``,
                 // ``startGroup`` etc. are dropped.
                 let kind = match evt.r#type {
@@ -946,6 +979,8 @@ async fn open_page(
                 // run as separate tasks, so messages arrive out of the page's order. Each
                 // message goes in at the place its time gives it.
                 let timestamp = *evt.timestamp.inner() / 1000.0;
+                #[cfg(feature = "test-seams")]
+                crate::seams::hold_console_event().await;
                 let mut held = cm_cl.lock();
                 let at = held.partition_point(|m| m.timestamp <= timestamp);
                 held.insert(
@@ -967,8 +1002,21 @@ async fn open_page(
             .event_listener::<EventExceptionThrown>()
             .await
             .map_err(OnyxError::from)?;
+        let (asks, mut asked) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
+        console_listeners.push(asks);
         tokio::spawn(async move {
-            while let Some(evt) = exc_stream.next().await {
+            loop {
+                let evt = tokio::select! {
+                    biased;
+                    evt = exc_stream.next() => match evt {
+                        Some(evt) => evt,
+                        None => break,
+                    },
+                    Some(done) = asked.recv() => {
+                        let _ = done.send(());
+                        continue;
+                    }
+                };
                 let det = &evt.exception_details;
                 let text = det
                     .exception
@@ -1218,6 +1266,7 @@ async fn open_page(
         page,
         browser_context_id: browser_context_id.clone(),
         console_messages,
+        console_listeners,
         response,
         current_url,
         poisoned: AtomicBool::new(false),

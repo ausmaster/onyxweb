@@ -249,6 +249,7 @@ class Leak:
     engines: tuple[Engine, ...] = ("shell",)  # where the completing and timing-out runs go
     fails_undo: bool = False  # each earlier fetch's undo of its headers fails
     shot: bool = False  # each earlier call is a screenshot, with `earlier` as its kwargs
+    held_console: bool = False  # the control's first console event reaches its listener late
 
 
 LEAKS: dict[str, Leak] = {
@@ -292,6 +293,13 @@ LEAKS: dict[str, Leak] = {
     ),
     "action_error": Leak(({"actions": [Click(selector="#missing_LEAK")]},), times_out=False),
     "post_load_script_mutation": Leak(({"post_load_scripts": [_MUTATE]},), times_out=False),
+    "clients_script_on_the_blank_page": Leak(
+        ({},),
+        client={"scripts": {"on_new_document": ["console.error('CLIENT_' + 'SCRIPT')"]}},
+        path="/elsewhere",
+        times_out=False,
+        held_console=True,
+    ),
     "prior_page_timers": Leak(({},), path="/timer", times_out=False),
     "redirect_chain": Leak(({},), path="/redirect", times_out=False),
     # A URL differing only by fragment used to continue the loaded page on the same tab.
@@ -439,6 +447,8 @@ def test_leaks(  # noqa: PLR0913  # 3 fixtures, 3 parameters
                     _seam("_fail_next_undo")()
                 seen = _observe(client.fetch, server, server.url_for(row.path), **kwargs)
                 assert seen != expected, "the earlier fetch showed nothing of its setting"
+        if row.held_console:
+            _seam("_hold_next_console")()
         cleared = cleared_navigations()
         observed = _observe(client.fetch, server, control)
         assert (observed, cleared_navigations() - cleared) == (expected, 0)

@@ -327,6 +327,7 @@ pub async fn capture_page(
                 log::trace!(target: "onyxweb::engine", "[{url}] stage=reset-from");
                 leave_for_blank(page).await?;
                 // The blank page ran the tab's init scripts; what they logged isn't this page's.
+                guard.take_in_console().await;
                 guard.console_messages().lock().clear();
             }
             // Outside the block above, so a tab's first fetch and a continued hash navigation
