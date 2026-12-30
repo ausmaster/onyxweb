@@ -607,8 +607,11 @@ def _bare_page() -> Iterator[str]:
     yield "<html><body><p>whole page</p></body></html>"
 
 
-def _challenge_then(real: Callable[[], Iterator[str]]) -> Site:
-    """Serve an Akamai interstitial that sets `solved` and reloads into the ``real`` page."""
+_AKAMAI = '<div id="sec-if-cpt-container"></div>'
+
+
+def _challenge_then(real: Callable[[], Iterator[str]], shows: str = _AKAMAI) -> Site:
+    """Serve a challenge that ``shows`` a marker, sets `solved` and reloads into ``real``."""
     site = Site(handler=lambda _r: Response())
 
     def handler(request: Request) -> Response:
@@ -617,7 +620,7 @@ def _challenge_then(real: Callable[[], Iterator[str]]) -> Site:
         if "solved=1" in cookie:
             return Response(real(), content_type="text/html")
         return Response(
-            '<html><body><div id="sec-if-cpt-container"></div>'
+            f"<html><body>{shows}"
             '<script>document.cookie="solved=1;path=/";'
             "setTimeout(function(){location.reload();},800);</script></body></html>",
             content_type="text/html",
@@ -625,6 +628,56 @@ def _challenge_then(real: Callable[[], Iterator[str]]) -> Site:
 
     site.handler = handler
     return site
+
+
+def _bare(script: str, status: int = 200) -> Site:
+    """Serve a page that shows a line and runs ``script``, whatever the request."""
+    return Site(
+        handler=lambda _r: Response(
+            f"<html><body><p>one line</p>{script}</body></html>",
+            status=status,
+            content_type="text/html",
+        )
+    )
+
+
+def _retrying_check() -> Site:
+    """Serve the same bare page 4 times, each reloading after 700 ms, and then the content."""
+    site = Site(handler=lambda _r: Response())
+
+    def handler(request: Request) -> Response:
+        site.cookies.append(request.headers.get("Cookie", ""))
+        if len(site.cookies) > 4:
+            return Response(_small_page(), content_type="text/html")
+        return Response(
+            "<html><body><p>one line</p>"
+            "<script>setTimeout(function(){location.reload();},700);</script></body></html>",
+            content_type="text/html",
+        )
+
+    site.handler = handler
+    return site
+
+
+def _redirect() -> Site:
+    """Serve a bare page whose script leads to another address, where the content is."""
+
+    def handler(request: Request) -> Response:
+        if request.args.get("lang"):
+            return Response(_small_page(), content_type="text/html")
+        return Response(
+            "<html><body><p>one line</p><script>setTimeout(function(){"
+            "location.replace('/?lang=en');},800);</script></body></html>",
+            content_type="text/html",
+        )
+
+    return Site(handler=handler)
+
+
+_DRAWS_LATE = (
+    "<script>setTimeout(function(){document.body.insertAdjacentHTML('beforeend',"
+    "'<p>drawn row</p>'.repeat(400)+'<p>'+'whole'+' page</p>');},1200);</script>"
+)
 
 
 def _captcha_wall() -> Site:
@@ -696,11 +749,30 @@ _NEVER_CLICKED = (
 )
 
 
+# A sign-in page's own button, closed until its script has run.
+_OPENS_ITS_BUTTON = (
+    f"{_NEVER_CLICKED}<script>var own = document.getElementById('continueBtn');"
+    "own.disabled = true; setTimeout(function(){own.disabled = false;}, 800);</script>"
+)
+
+
 def _ordinary_page() -> Site:
     """An ordinary page with a Continue button of its own, which is nobody's to press."""
     return Site(
         handler=lambda _r: Response(
             f"<html><head><title>Checkout</title></head><body>{_NEVER_CLICKED}"
+            f"{'<p>page content row</p>' * 2000}</body></html>",
+            content_type="text/html",
+        )
+    )
+
+
+def _ordinary_page_that_changes() -> Site:
+    """Serve a page with content, whose script changes it before a watch would look twice."""
+    return Site(
+        handler=lambda _r: Response(
+            "<html><body><p id='state'>as loaded</p><script>setTimeout(function(){"
+            "document.getElementById('state').textContent='later';},450);</script>"
             f"{'<p>page content row</p>' * 2000}</body></html>",
             content_type="text/html",
         )
@@ -820,6 +892,79 @@ SCENARIOS: dict[str, Scenario] = {
         "whole page",
         _challenge("akamai", resolved=True),
         max_s=CHALLENGE_MAX_WAIT_S / 4,
+    ),
+    # A check no rule names is known by what it does: it shows nothing, and gives way to the
+    # page at its own address.
+    "names_a_check_by_its_reload": Scenario(
+        lambda: _challenge_then(_small_page, shows="<p>one line</p>"),
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        200,
+        "whole page",
+        AntiBot(vendor=None, kind="challenge", resolved=True),
+        max_s=WALL_S + 0.8,
+    ),
+    "waits_for_a_check_that_retries": Scenario(
+        _retrying_check,
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        200,
+        "whole page",
+        AntiBot(vendor=None, kind="challenge", resolved=True),
+        max_s=CHALLENGE_MAX_WAIT_S / 2,
+    ),
+    # It never gives way to content, and the watch leaves the fetch time to answer.
+    "reports_a_check_that_only_reloads": Scenario(
+        lambda: _bare("<script>setTimeout(function(){location.reload();},700);</script>"),
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 5_000},),
+        200,
+        "one line",
+        AntiBot(vendor=None, kind="challenge", resolved=False),
+    ),
+    "follows_a_redirect_without_a_verdict": Scenario(
+        _redirect, {"bypass_anti_bot": True}, ({},), 200, "whole page", None, max_s=WALL_S + 0.8
+    ),
+    "waits_for_a_page_that_draws_late": Scenario(
+        lambda: _bare(_DRAWS_LATE),
+        {"bypass_anti_bot": True},
+        ({},),
+        200,
+        "whole page",
+        None,
+        max_s=WALL_S + 1.5,
+    ),
+    "leaves_a_bare_page_that_never_moves": Scenario(
+        lambda: _bare("<script>var still = 1;</script>"),
+        {"bypass_anti_bot": True},
+        ({},),
+        200,
+        "one line",
+        None,
+        max_s=CHALLENGE_MAX_WAIT_S / 4,
+    ),
+    "never_watches_a_page_with_content": Scenario(
+        _ordinary_page_that_changes, {"bypass_anti_bot": True}, ({},), 200, "as loaded", None
+    ),
+    "never_presses_a_bare_pages_control": Scenario(
+        lambda: _bare(_OPENS_ITS_BUTTON),
+        {"bypass_anti_bot": True},
+        ({},),
+        200,
+        "never clicked",
+        None,
+    ),
+    "never_watches_a_page_without_script": Scenario(
+        lambda: _bare(""), {"bypass_anti_bot": True}, ({},), 200, "one line", None, max_s=AT_ONCE_S
+    ),
+    "never_watches_a_refusal": Scenario(
+        lambda: _bare("<script>var still = 1;</script>", status=404),
+        {"bypass_anti_bot": True},
+        ({},),
+        404,
+        "one line",
+        None,
+        max_s=AT_ONCE_S,
     ),
     # A waiting room that never reloads itself opens its control late. The heal waits for the
     # control, presses it once, and the caller gets the page it leads to.

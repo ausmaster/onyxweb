@@ -1407,9 +1407,19 @@ const OWN_LINKS_MAX: usize = 3;
 ///
 /// Read from the parse, so script counts for nothing, however much of it a page carries.
 pub(crate) fn has_content(html: &str, url: &str) -> bool {
+    shows_content(&Html::parse_document(html), url)
+}
+
+/// Whether the page at `url` shows no content and runs script, as a bot check does.
+pub(crate) fn is_bare(html: &str, url: &str) -> bool {
     let html = Html::parse_document(html);
-    displayed_text(&html).chars().count() >= CONTENT_MIN_CHARS
-        || own_links(&html, url) > OWN_LINKS_MAX
+    let script = Selector::parse("script").ok();
+    script.is_some_and(|s| html.select(&s).next().is_some()) && !shows_content(&html, url)
+}
+
+fn shows_content(html: &Html, url: &str) -> bool {
+    displayed_text(html).chars().count() >= CONTENT_MIN_CHARS
+        || own_links(html, url) > OWN_LINKS_MAX
 }
 
 /// Whether a form holds the element `widget` and asks a person for nothing outside it.

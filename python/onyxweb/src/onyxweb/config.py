@@ -476,7 +476,9 @@ class ClientConfig(BaseSettings):
     - **Challenge wait**: when a fetch lands on a WAF challenge interstitial
       (a small "checking your browser / verify you're human" stub that runs a
       JS check then self-reloads to the real page), wait (poll) for it to
-      resolve instead of capturing the stub.
+      resolve instead of capturing the stub. A page that runs script and shows
+      almost no content may be a check that no rule names. It is watched too,
+      for at most 8 s.
     - **Self-heal**: when a fetch hits a hard block (a 403/429 with a WAF
       signature), drop the tab's anti-bot cookies (``_abck`` / ``bm_*`` /
       ``datadome`` / ...) and retry once.

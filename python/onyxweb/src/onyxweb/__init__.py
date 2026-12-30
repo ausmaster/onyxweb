@@ -238,9 +238,10 @@ class RedirectHop:
 class AntiBot:
     """A WAF / anti-bot measure encountered during the fetch.
 
-    ``RenderResult.anti_bot`` is ``None`` when nothing was detected. Detection
-    runs regardless of ``bypass_anti_bot`` — so this flags the WAF even if you
-    didn't try to get past it (useful recon signal on its own).
+    ``RenderResult.anti_bot`` is ``None`` when nothing was detected. A known
+    vendor or phrase is detected with ``bypass_anti_bot`` on or off. A check that
+    neither names is found only with it on, since it is known by giving way to the
+    page behind it.
 
     Attributes:
         vendor: Detected vendor — ``"akamai"`` / ``"cloudflare"`` /

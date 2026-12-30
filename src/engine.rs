@@ -28,7 +28,7 @@ use crate::config::{
     ActionErrorPolicy, ActionRs, ClientConfigRs, FetchConfigRs, HashNavigation, ImageFormat,
     ScreenshotConfigRs, WaitUntil,
 };
-use crate::dom::{form_asks_only_for, has_content};
+use crate::dom::{form_asks_only_for, has_content, is_bare};
 use crate::error::{OnyxError, Result, navigation_failure};
 use crate::pool::{CertInfoRs, PageGuard, block_patterns, metrics};
 use crate::result::ConsoleMessageRs;
@@ -247,6 +247,7 @@ pub async fn capture_page(
     // navigation is then still open in the tab, and the next one would queue behind it.
     let left_open = std::sync::atomic::AtomicBool::new(false);
     let fut_result = loop {
+        let started = Instant::now();
         let fut = async {
             reached_lifecycle.store(false, std::sync::atomic::Ordering::Relaxed);
             left_open.store(false, Ordering::Relaxed);
@@ -461,36 +462,56 @@ pub async fn capture_page(
             // reflect the real page (the reload fires a fresh responseReceived).
             // A challenge that never auto-solves (e.g. an interactive captcha)
             // just times out and we capture whatever's on screen.
+            //
+            // A check no rule names is known by what it does. It shows nothing, then gives way
+            // to the page at its own address. So a bare page is watched too, and named a
+            // challenge only when it did that.
             let mut challenge_hit: Option<&'static str> = None;
+            let mut unnamed = false;
             if bypass_anti_bot {
                 let mut probe = page.content().await.unwrap_or_default();
                 let at = page.url().await.ok().flatten();
                 let at = at.as_deref().unwrap_or(url);
-                if let Some(vendor) = challenge_vendor(&probe, at) {
-                    challenge_hit = Some(vendor);
-                    // A challenge served with an error status is a refusal wearing a page: the
-                    // host answered once, and waiting on it again only costs the caller time.
-                    // One served on 200 is a gate, and gates are worth waiting for.
-                    let refused = guard
-                        .main_doc_status()
-                        .await
-                        .is_some_and(|status| status >= 400);
+                let named = challenge_vendor(&probe, at);
+                // A challenge served with an error status is a refusal wearing a page. The
+                // host answered once, and waiting on it again only costs the caller time.
+                // One served on 200 is a gate, and gates are worth waiting for.
+                let refused = guard
+                    .main_doc_status()
+                    .await
+                    .is_some_and(|status| status >= 400);
+                if named.is_some() || is_bare(&probe, at) {
+                    challenge_hit = named;
+                    let vendor = named.unwrap_or("unnamed");
                     // The detector names a page for its captcha only when that captcha is drawn for
                     // a person to solve, so its verdict decides. A captcha on another vendor's page
                     // is read from the page itself.
                     let captcha = matches!(vendor, "recaptcha" | "hcaptcha")
                         || is_interactive_captcha(&probe);
                     let waitable = !captcha && !refused;
+                    // A bare page is most often an ordinary one, so its watch takes at most half
+                    // of the time the fetch has left.
+                    let left = Duration::from_millis(timeout_ms).saturating_sub(started.elapsed());
+                    let longest = match named {
+                        Some(_) => Duration::from_millis(CHALLENGE_MAX_WAIT_MS),
+                        None => BARE_MAX_WATCH.min(left / 2),
+                    };
                     log::debug!(
                         target: "onyxweb::engine",
-                        "[{url}] anti-bot challenge ({vendor}) detected — {}",
+                        "[{url}] {} — {}",
+                        match named {
+                            Some(vendor) => format!("anti-bot challenge ({vendor}) detected"),
+                            None => "a page with no content, which may be a check".to_string(),
+                        },
                         if !waitable {
                             "reported as it stands: waiting cannot pass it".to_string()
                         } else {
-                            format!("waiting up to {CHALLENGE_MAX_WAIT_MS}ms to resolve")
+                            format!("waiting up to {}ms to resolve", longest.as_millis())
                         }
                     );
-                    let deadline = Instant::now() + Duration::from_millis(CHALLENGE_MAX_WAIT_MS);
+                    let deadline = Instant::now() + longest;
+                    let mut born = document_born(page).await;
+                    let mut replaced = false;
                     let wait_start = Instant::now();
                     let mut last_len = probe.len();
                     let mut moved = false;
@@ -505,17 +526,25 @@ pub async fn capture_page(
                     }
                     while waitable && Instant::now() < deadline {
                         tokio::time::sleep(Duration::from_millis(CHALLENGE_POLL_MS)).await;
+                        let now_born = document_born(page).await.or(born);
+                        let reloaded = born.is_some() && now_born != born;
+                        born = now_born;
+                        replaced |= reloaded;
                         probe = page.content().await.unwrap_or_default();
                         let stable = probe.len() == last_len;
-                        if !stable {
+                        if reloaded || !stable {
                             moved = true;
                             changed = Instant::now();
                         }
                         last_len = probe.len();
                         // A gate ignores a click until its own check has finished and it opens
                         // its control, so the control is watched on every poll and pressed
-                        // once, when the page opens it. Nothing else on the page is touched.
-                        if !pressed && press_opened_control(page, &mut held).await {
+                        // once, when the page opens it. Nothing else on the page is touched, and
+                        // nothing at all on a page no rule names.
+                        if named.is_some()
+                            && !pressed
+                            && press_opened_control(page, &mut held).await
+                        {
                             pressed = true;
                             log::debug!(
                                 target: "onyxweb::engine",
@@ -553,6 +582,11 @@ pub async fn capture_page(
                         challenge_vendor(&probe, at).is_none(),
                         probe.len()
                     );
+                    let now_at = page.url().await.ok().flatten();
+                    if named.is_none() && replaced && now_at.as_deref() == Some(at) {
+                        challenge_hit = Some("unknown");
+                        unnamed = true;
+                    }
                 }
             }
 
@@ -841,7 +875,8 @@ pub async fn capture_page(
             // challenge stub. The block case is handled after the retry loop.
             if let Some(vendor) = challenge_hit {
                 let html = out.html.as_deref().unwrap_or_default();
-                let resolved = challenge_vendor(html, &out.final_url).is_none();
+                let resolved = challenge_vendor(html, &out.final_url).is_none()
+                    && (!unnamed || has_content(html, &out.final_url));
                 out.anti_bot = Some(AntiBotRs {
                     vendor: vendor_opt(vendor),
                     kind: "challenge",
@@ -1097,6 +1132,8 @@ async fn leave_for_blank(page: &Page) -> Result<()> {
 /// wild — plus the navigation and load that follow, so this must exceed that delay by enough
 /// to let the page arrive.
 const CHALLENGE_MAX_WAIT_MS: u64 = 20_000;
+/// Longest a bare page is watched for giving way to the page behind it.
+const BARE_MAX_WATCH: Duration = Duration::from_secs(8);
 /// Poll interval while waiting for a challenge to resolve.
 const CHALLENGE_POLL_MS: u64 = 500;
 /// How long a challenge gets to show something before it is taken as a wall.
@@ -1401,6 +1438,13 @@ async fn settle_replacement(page: &chromiumoxide::Page) {
             return;
         }
     }
+}
+
+/// When the tab's document was made, by the page's own clock; `None` while 1 gives way to the
+/// next. 2 documents in a tab never share it.
+async fn document_born(page: &chromiumoxide::Page) -> Option<f64> {
+    let born = page.evaluate("performance.timeOrigin").await.ok()?;
+    born.into_value().ok()
 }
 
 /// Whether the tab's document has finished loading; `false` while 1 gives way to the next.

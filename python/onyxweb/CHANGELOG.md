@@ -8,6 +8,11 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 ### Added
 - `.anti_bot` names 2 proof-of-work checks: `anubis` and `altcha`. Their pages came back as
   ordinary ones with `anti_bot=None`, so a caller could store the check as the page.
+- `bypass_anti_bot` waits out a check that no rule names. A page that shows almost nothing and
+  runs script is watched for up to 8 s. The watch never takes more than half of the time the fetch
+  has left. When the page gives way to another at the same address, `.anti_bot` is a `challenge` with
+  `vendor=None`. An ordinary page that draws late is returned drawn, and a script's redirect is
+  followed, both with no verdict. A bare page that never moves costs 2 s.
 
 ### Changed
 - When Chrome refuses an action with `on_error="abort"`, the error's `.kind` is
