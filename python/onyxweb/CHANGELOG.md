@@ -5,6 +5,8 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-29
+
 ### Added
 - `.anti_bot` names 2 proof-of-work checks: `anubis` and `altcha`. Their pages came back as
   ordinary ones with `anti_bot=None`, so a caller could store the check as the page.
@@ -19,6 +21,12 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
   `action_failed`. That covers a selector that matches nothing, or an element that cannot take
   the action. It was `cdp`, which names a fault of the browser. A transport fault during an
   action stays `cdp`.
+- `ConsoleMessage.timestamp` is Chrome's own time for the call or the error. Before, it was
+  the time onyxweb received the message.
+- A selector given to an element's query is matched against the whole page, as a browser's
+  `querySelectorAll` does. `row.query("table td")` gives the row's cells; before, it gave
+  nothing. Only the element's descendants are returned, never the element itself.
+- An element keeps its page's parse in memory for as long as the element is held.
 
 ### Fixed
 - A query on an element (`query`, `query_one`, `find`, `find_all`) reads the page's own parse.
@@ -58,14 +66,6 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 - With `bypass_anti_bot`, a reCAPTCHA or hCaptcha challenge whose prompt sits in its
   cross-origin frame was taken as a wall. It was reported after the 2 s a wall is given to
   move. It is now reported as an interactive captcha at once.
-
-### Changed
-- `ConsoleMessage.timestamp` is Chrome's own time for the call or the error. Before, it was
-  the time onyxweb received the message.
-- A selector given to an element's query is matched against the whole page, as a browser's
-  `querySelectorAll` does. `row.query("table td")` gives the row's cells; before, it gave
-  nothing. Only the element's descendants are returned, never the element itself.
-- An element keeps its page's parse in memory for as long as the element is held.
 
 ## [0.3.3] - 2026-12-13
 
@@ -285,7 +285,8 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 - `onyxweb --install` keeps the bundled wrapper.
 - A Chrome found only on `PATH` is resolved on Windows.
 
-[Unreleased]: https://github.com/ausmaster/onyxweb/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/ausmaster/onyxweb/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/ausmaster/onyxweb/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/ausmaster/onyxweb/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/ausmaster/onyxweb/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/ausmaster/onyxweb/compare/v0.3.0...v0.3.1
