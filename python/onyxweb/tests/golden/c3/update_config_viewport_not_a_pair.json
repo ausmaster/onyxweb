@@ -1,0 +1,4 @@
+{
+ "message": "viewport must be (w,h) or ViewportConfig, got int",
+ "raised": "TypeError"
+}

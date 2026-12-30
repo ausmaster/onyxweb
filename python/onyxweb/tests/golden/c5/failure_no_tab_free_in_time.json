@@ -1,0 +1,10 @@
+{
+ "is": [
+  "TimeoutError"
+ ],
+ "kind": "queue_timeout",
+ "message": "no tab was free within 300ms; raise queue_timeout_ms or lower the load",
+ "status_code": null,
+ "type": "QueueTimeoutError",
+ "url": "{base}/ok"
+}

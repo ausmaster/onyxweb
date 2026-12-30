@@ -1,0 +1,4 @@
+{
+ "message": "'javascript:alert(1)': only http and https URLs are fetched; pass a public URL.",
+ "refused": "refused_url"
+}

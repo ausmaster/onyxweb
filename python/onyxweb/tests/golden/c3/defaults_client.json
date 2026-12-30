@@ -1,0 +1,64 @@
+{
+ "value": {
+  "bypass_anti_bot": false,
+  "capture_console_level": "error",
+  "chrome": {
+   "args": [],
+   "engine": "shell",
+   "headless": true,
+   "path": null,
+   "sandbox": true,
+   "user_data_dir": null
+  },
+  "concurrency": 16,
+  "emulation": {
+   "geolocation": null,
+   "javascript_enabled": true,
+   "locale": null,
+   "prefers_color_scheme": null,
+   "timezone": null
+  },
+  "hash_navigation": "reload",
+  "include": {
+   "iframes": false,
+   "shadow_dom": false
+  },
+  "network": {
+   "block_urls": [],
+   "disable_cache": false,
+   "download_bps": null,
+   "extra_headers": {},
+   "ignore_https_errors": true,
+   "latency_ms": null,
+   "offline": false,
+   "proxy": null,
+   "proxy_bypass_list": null,
+   "upload_bps": null,
+   "user_agent": null,
+   "user_agent_metadata": null
+  },
+  "scripts": {
+   "isolated_world": [],
+   "isolated_world_name": "util",
+   "on_dom_content_loaded": [],
+   "on_load": [],
+   "on_new_document": [],
+   "url_scoped": {}
+  },
+  "timeout": {
+   "launch_ms": 15000,
+   "navigation_ms": 30000,
+   "queue_ms": null,
+   "screenshot_ms": 5000
+  },
+  "viewport": {
+   "device_scale_factor": 1.0,
+   "height": 800,
+   "mobile": false,
+   "width": 1200
+  },
+  "wait_after_ms": 0,
+  "wait_after_post_load_ms": 0,
+  "wait_until": "load"
+ }
+}

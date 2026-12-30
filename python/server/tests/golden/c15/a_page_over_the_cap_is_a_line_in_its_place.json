@@ -1,0 +1,39 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {},
+    {}
+   ],
+   "engine": "full",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": [
+    {
+     "error": {
+      "kind": "too_large",
+      "message": "the page is 50 bytes, over the 10 limit; fetch a smaller page, or raise ONYXWEB_SERVER_MAX_PAGE_BYTES.",
+      "url": "http://93.184.216.34/one"
+     },
+     "url": "http://93.184.216.34/one"
+    },
+    {
+     "error": {
+      "kind": "too_large",
+      "message": "the page is 50 bytes, over the 10 limit; fetch a smaller page, or raise ONYXWEB_SERVER_MAX_PAGE_BYTES.",
+      "url": "http://93.184.216.34/two"
+     },
+     "url": "http://93.184.216.34/two"
+    }
+   ],
+   "challenge": null,
+   "encoding": "zstd",
+   "status": 200,
+   "type": "application/x-ndjson"
+  }
+ ],
+ "then": 200
+}

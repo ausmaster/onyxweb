@@ -1,0 +1,15 @@
+{
+ "code": 1,
+ "raised": [],
+ "started": [],
+ "stderr": {
+  "commands": [],
+  "errors": [
+   "onyxweb-server: error: argument command: invalid choice: 'ftp' (choose from 'mcp', 'http')"
+  ],
+  "options": [],
+  "program": "usage: onyxweb-server",
+  "variables": []
+ },
+ "stdout": ""
+}

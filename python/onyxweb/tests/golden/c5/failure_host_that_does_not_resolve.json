@@ -1,0 +1,11 @@
+{
+ "is": [
+  "OnyxwebError",
+  "RuntimeError"
+ ],
+ "kind": "dns_failure",
+ "message": "cannot resolve https://this-host-does-not-exist-onyxweb.invalid/; check the host name, and that DNS works here",
+ "status_code": null,
+ "type": "OnyxwebError",
+ "url": "https://this-host-does-not-exist-onyxweb.invalid/"
+}

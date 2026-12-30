@@ -1,0 +1,16 @@
+{
+ "alive": true,
+ "closed": false,
+ "fetched": [
+  [
+   "http://example.test/page",
+   {
+    "format": "jpeg"
+   }
+  ]
+ ],
+ "outcome": {
+  "image": "jpeg"
+ },
+ "sessions": []
+}

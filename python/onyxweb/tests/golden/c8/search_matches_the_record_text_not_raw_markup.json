@@ -1,0 +1,142 @@
+{
+ "buckets": {
+  "comments": "Comments · empty",
+  "forms": "Forms · empty",
+  "iframes": "Iframes · empty",
+  "images": "Images · empty",
+  "json_ld": "JsonLd · empty",
+  "links": {
+   "records": [
+    {
+     "raw": "x.html",
+     "text": "foobar",
+     "url": "{base}/x.html"
+    }
+   ],
+   "reprs": [
+    "<Link '{base}/x.html' 'foobar'>"
+   ],
+   "table": [
+    "Links · 1",
+    "  #  preview",
+    "  0  {base}/x.html"
+   ]
+  },
+  "meta": "Meta · empty",
+  "scripts": "Scripts · empty",
+  "styles": "Styles · empty"
+ },
+ "characters": 73,
+ "fetched": "Loaded · empty",
+ "fields": {
+  "comments": [
+   "text"
+  ],
+  "forms": [
+   "url",
+   "raw",
+   "method",
+   "inputs"
+  ],
+  "iframes": [
+   "where",
+   "srcdoc",
+   "url",
+   "raw"
+  ],
+  "images": [
+   "url",
+   "raw",
+   "alt"
+  ],
+  "json_ld": [
+   "data"
+  ],
+  "links": [
+   "url",
+   "raw",
+   "text"
+  ],
+  "meta": [
+   "name",
+   "content"
+  ],
+  "scripts": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "type",
+   "attrs"
+  ],
+  "styles": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "media"
+  ]
+ },
+ "finds": {},
+ "main_text": "foobar",
+ "overview": [
+  "bucket    where          n      size",
+  "──────────────────────────────────────",
+  "scripts   inline         0       0 B",
+  "          external       0         —",
+  "styles    inline         0       0 B",
+  "          external       0         —",
+  "iframes   inline         0       0 B",
+  "          external       0         —",
+  "          blank          0         —",
+  "comments                 0       0 B",
+  "forms                    0         —",
+  "meta                     0         —",
+  "json_ld                  0       0 B",
+  "links                    1         —",
+  "images                   0         —",
+  "text                             6 B",
+  "──────────────────────────────────────",
+  "total                           73 B"
+ ],
+ "published": "None",
+ "repr": "<RenderResult 73 B · 0 scripts · 0 styles · 0 forms · 1 link · 6 B text · '{base}/page.html'>",
+ "searches": [
+  {
+   "across_the_page": [
+    "links"
+   ],
+   "matches": [
+    [
+     0,
+     "text",
+     0,
+     6,
+     "foobar",
+     [],
+     "<Match #0 text 'foobar'>"
+    ]
+   ],
+   "search": [
+    "links",
+    "foobar",
+    {}
+   ],
+   "table": [
+    "Links · 1 of 1 matching 'foobar'",
+    "  #  preview",
+    "  0  {base}/x.html"
+   ]
+  }
+ ],
+ "selectors": {},
+ "sides": {
+  "resources.links": [
+   "Links · 1",
+   "  #  preview",
+   "  0  {base}/x.html"
+  ]
+ },
+ "text": "foobar",
+ "title": null
+}

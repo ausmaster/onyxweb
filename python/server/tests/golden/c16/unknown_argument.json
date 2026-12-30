@@ -1,0 +1,17 @@
+{
+ "code": 1,
+ "raised": [],
+ "started": [],
+ "stderr": {
+  "commands": [],
+  "errors": [
+   "onyxweb-server: error: unrecognized arguments: --bogus"
+  ],
+  "options": [
+   "--bogus"
+  ],
+  "program": "usage: onyxweb-server",
+  "variables": []
+ },
+ "stdout": ""
+}

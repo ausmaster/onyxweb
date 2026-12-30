@@ -1,0 +1,17 @@
+{
+ "code": 0,
+ "files": {
+  "page.html": "<html><head><meta charset=\"utf-8\"><title>CLI Page</title></head><body><p>CLI_PAGE</p><script>document.body.append('JS_' + 'RAN')</script>JS_RAN</body></html>",
+  "page.png": {
+   "image": "png",
+   "size": [
+    1200,
+    800
+   ]
+  }
+ },
+ "headers": {},
+ "installs": [],
+ "stderr": "",
+ "stdout": ""
+}

@@ -64,7 +64,7 @@ mod macos {
     use super::proxy_stderr;
     use std::process::{Child, Command, Stdio};
 
-    /// `kill(pid, 0)` misreports an unreaped zombie as alive on macOS (measured), and
+    /// `kill(pid, 0)` misreports an unreaped zombie as alive on macOS, and
     /// our real parent never reaps chrome — so watch the kernel's own exit event instead.
     fn watch_exit(kq: libc::c_int, pid: libc::pid_t) -> std::io::Result<()> {
         let mut kev: libc::kevent = unsafe { std::mem::zeroed() };

@@ -1,0 +1,11 @@
+{
+ "is": [
+  "OnyxwebError",
+  "RuntimeError"
+ ],
+ "kind": "post_load_script",
+ "message": "post_load_scripts[0]: the script threw Error: ASYNC_THREW\n    at <anonymous>:1:22\n    at <anonymous>:1:50",
+ "status_code": null,
+ "type": "OnyxwebError",
+ "url": "{base}/ok"
+}

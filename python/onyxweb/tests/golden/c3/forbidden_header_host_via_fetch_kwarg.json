@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for FetchConfig\nextra_headers\n  Value error, extra_headers: cannot set 'host' — chromium computes Host from the request URL; setExtraHTTPHeaders override is ignored. [type=value_error, input_value={'host': 'v'}, input_type=dict]",
+ "raised": "ValidationError"
+}

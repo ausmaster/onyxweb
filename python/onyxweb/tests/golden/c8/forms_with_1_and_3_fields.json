@@ -1,0 +1,147 @@
+{
+ "buckets": {
+  "comments": "Comments · empty",
+  "forms": {
+   "records": [
+    {
+     "inputs": [
+      {
+       "name": "a",
+       "type": "",
+       "value": ""
+      }
+     ],
+     "method": "get",
+     "raw": "",
+     "url": "{base}/page.html"
+    },
+    {
+     "inputs": [
+      {
+       "name": "a",
+       "type": "",
+       "value": ""
+      },
+      {
+       "name": "b",
+       "type": "",
+       "value": ""
+      },
+      {
+       "name": "c",
+       "type": "hidden",
+       "value": ""
+      }
+     ],
+     "method": "get",
+     "raw": "",
+     "url": "{base}/page.html"
+    }
+   ],
+   "reprs": [
+    "<Form get '{base}/page.html' 1 field>",
+    "<Form get '{base}/page.html' 3 fields>"
+   ],
+   "table": [
+    "Forms · 2",
+    "  #  preview",
+    "  0  get · 1 field · {base}/page.html",
+    "  1  get · 3 fields · {base}/page.html"
+   ]
+  },
+  "iframes": "Iframes · empty",
+  "images": "Images · empty",
+  "json_ld": "JsonLd · empty",
+  "links": "Links · empty",
+  "meta": "Meta · empty",
+  "scripts": "Scripts · empty",
+  "styles": "Styles · empty"
+ },
+ "characters": 143,
+ "fetched": "Loaded · empty",
+ "fields": {
+  "comments": [
+   "text"
+  ],
+  "forms": [
+   "url",
+   "raw",
+   "method",
+   "inputs"
+  ],
+  "iframes": [
+   "where",
+   "srcdoc",
+   "url",
+   "raw"
+  ],
+  "images": [
+   "url",
+   "raw",
+   "alt"
+  ],
+  "json_ld": [
+   "data"
+  ],
+  "links": [
+   "url",
+   "raw",
+   "text"
+  ],
+  "meta": [
+   "name",
+   "content"
+  ],
+  "scripts": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "type",
+   "attrs"
+  ],
+  "styles": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "media"
+  ]
+ },
+ "finds": {},
+ "main_text": "",
+ "overview": [
+  "bucket    where          n      size",
+  "──────────────────────────────────────",
+  "scripts   inline         0       0 B",
+  "          external       0         —",
+  "styles    inline         0       0 B",
+  "          external       0         —",
+  "iframes   inline         0       0 B",
+  "          external       0         —",
+  "          blank          0         —",
+  "comments                 0       0 B",
+  "forms                    2         —",
+  "meta                     0         —",
+  "json_ld                  0       0 B",
+  "links                    0         —",
+  "images                   0         —",
+  "text                             0 B",
+  "──────────────────────────────────────",
+  "total                          143 B"
+ ],
+ "published": "None",
+ "repr": "<RenderResult 143 B · 0 scripts · 0 styles · 2 forms · 0 links · 0 B text · '{base}/page.html'>",
+ "searches": [],
+ "selectors": {},
+ "sides": {
+  "content.forms": [
+   "Forms · 2",
+   "  #  preview",
+   "  0  get · 1 field · {base}/page.html",
+   "  1  get · 3 fields · {base}/page.html"
+  ]
+ },
+ "text": "",
+ "title": null
+}

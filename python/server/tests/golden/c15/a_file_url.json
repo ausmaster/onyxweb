@@ -1,0 +1,19 @@
+{
+ "browsers": [],
+ "responses": [
+  {
+   "body": {
+    "error": {
+     "kind": "refused_url",
+     "message": "'file:///etc/passwd': only http and https URLs are fetched; pass a public URL.",
+     "url": "file:///etc/passwd"
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 400,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

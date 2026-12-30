@@ -1,0 +1,10 @@
+{
+ "is": [
+  "TimeoutError"
+ ],
+ "kind": "navigation_timeout",
+ "message": "navigation to {base}/slow did not reach lifecycle event load within 700ms",
+ "status_code": null,
+ "type": "TimeoutError",
+ "url": "{base}/slow"
+}

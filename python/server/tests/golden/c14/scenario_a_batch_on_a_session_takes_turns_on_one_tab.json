@@ -1,0 +1,21 @@
+{
+ "items": [
+  {
+   "final_url": "https://example.com/a",
+   "is": "page"
+  },
+  {
+   "final_url": "https://example.com/b",
+   "is": "page"
+  }
+ ],
+ "tabs": [
+  {
+   "closed": true,
+   "served": [
+    "https://example.com/a",
+    "https://example.com/b"
+   ]
+  }
+ ]
+}

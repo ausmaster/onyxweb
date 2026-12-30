@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for ClientConfig\ncapture_console_level\n  Input should be 'all', 'error' or 'warn' [type=literal_error, input_value='invalid', input_type=str]",
+ "raised": "ValidationError"
+}

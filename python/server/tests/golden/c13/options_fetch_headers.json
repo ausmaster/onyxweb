@@ -1,0 +1,18 @@
+{
+ "asked": [
+  [
+   "https://site0.test/",
+   {
+    "extra_headers": {
+     "Authorization": "Bearer x"
+    }
+   }
+  ]
+ ],
+ "blocks": [
+  "text"
+ ],
+ "built": [
+  "full"
+ ]
+}

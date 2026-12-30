@@ -1,0 +1,15 @@
+[
+ "silent answered: HTTP/1.1 200 Connection Established",
+ "busy answered: HTTP/1.1 200 Connection Established",
+ "busy echoes: b'ping'",
+ "newcomer answered: HTTP/1.1 200 Connection Established",
+ "silent rest: b''",
+ "held 2, waiting 0, evicted 1, turned away 0, refused 0, dialled 3, floor 1.5 s",
+ "third answered: HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 163\r\nX-Onyxweb-Egress: full\r\nConnection: close",
+ "again answered: HTTP/1.1 200 Connection Established",
+ "more answered: HTTP/1.1 200 Connection Established",
+ "again echoes: b'ping'",
+ "more echoes: b'ping'",
+ "fourth answered: HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 163\r\nX-Onyxweb-Egress: full\r\nConnection: close",
+ "held 2, waiting 0, evicted 1, turned away 2, refused 0, dialled 5, floor 1.5 s"
+]

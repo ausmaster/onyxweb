@@ -1,0 +1,10 @@
+{
+ "is": [
+  "TimeoutError"
+ ],
+ "kind": "timeout",
+ "message": "timed out: {base}/ok reached load, but the settle, anti-bot wait, post_load_scripts or actions after it did not finish within 700ms",
+ "status_code": null,
+ "type": "TimeoutError",
+ "url": "{base}/ok"
+}

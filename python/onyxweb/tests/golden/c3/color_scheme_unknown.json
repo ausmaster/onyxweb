@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for EmulationConfig\nprefers_color_scheme\n  Input should be 'dark' or 'light' [type=literal_error, input_value='sepia', input_type=str]",
+ "raised": "ValidationError"
+}

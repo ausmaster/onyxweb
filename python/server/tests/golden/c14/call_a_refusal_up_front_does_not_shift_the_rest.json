@@ -1,0 +1,43 @@
+{
+ "built": [
+  "full"
+ ],
+ "client_kwargs": null,
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {
+   "refused_url": 1
+  },
+  "retries": 0
+ },
+ "log": [
+  "batch 3 urls engine=full ok in {ms} 2/3 ok"
+ ],
+ "outcome": [
+  {
+   "code": "refused_url",
+   "kind": null,
+   "message": "'http://127.0.0.1/x' points at a private or internal address (127.0.0.1); only public addresses are fetched.",
+   "raised": "RefusedUrl",
+   "url": null
+  },
+  {
+   "final_url": "http://93.184.216.34/a",
+   "is": "page"
+  },
+  {
+   "final_url": "http://93.184.216.34/b",
+   "is": "page"
+  }
+ ],
+ "reached": [
+  [
+   "http://93.184.216.34/a",
+   {}
+  ],
+  [
+   "http://93.184.216.34/b",
+   {}
+  ]
+ ]
+}

@@ -1,0 +1,12 @@
+{
+ "gone": {
+  "alpha": "no page {id} in this session (the server restarted, or it was evicted); fetch the URL again.",
+  "beta": "no page {id} in this session (the server restarted, or it was evicted); fetch the URL again."
+ },
+ "held": [
+  "gamma"
+ ],
+ "held_bytes": 2036,
+ "held_pages": 1,
+ "refused": {}
+}

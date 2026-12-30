@@ -1,0 +1,20 @@
+[
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body><script>const d = document.createElement('div'); d.id = 'late'; d.textContent = 'BUILT';document.body.appendChild(d);</script><div id=\"late\">BUILT</div></body></html>",
+  "post_load_results": [
+   "BUILT"
+  ],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

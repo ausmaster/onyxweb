@@ -1,0 +1,4 @@
+{
+ "message": "'http://' has no host; pass a full URL such as https://example.com/.",
+ "refused": "refused_url"
+}

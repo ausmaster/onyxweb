@@ -1,0 +1,19 @@
+{
+ "code": 0,
+ "raised": [],
+ "started": [],
+ "stderr": "",
+ "stdout": {
+  "commands": [],
+  "errors": [],
+  "options": [
+   "--help",
+   "--host",
+   "--port"
+  ],
+  "program": "usage: onyxweb-server http",
+  "variables": [
+   "ONYXWEB_SERVER_TOKEN"
+  ]
+ }
+}

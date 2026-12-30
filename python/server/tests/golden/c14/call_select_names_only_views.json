@@ -1,0 +1,22 @@
+{
+ "built": [],
+ "client_kwargs": null,
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {
+   "refused_option": 1
+  },
+  "retries": 0
+ },
+ "log": [
+  "fetch 93.184.216.34/ engine=full failed refused_option in {ms}"
+ ],
+ "outcome": {
+  "code": "refused_option",
+  "kind": null,
+  "message": "select holds 'dom', 'bogus', which name no view of a page; choose from final_url, status_code, anti_bot, title, published, main_text, text, html, elapsed_s, errors, console_messages, metadata, headers, scripts, styles, iframes, comments, forms, meta, json_ld, links, images.",
+  "raised": "RefusedOption",
+  "url": null
+ },
+ "reached": []
+}

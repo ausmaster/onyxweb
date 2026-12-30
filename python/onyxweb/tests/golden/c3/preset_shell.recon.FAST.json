@@ -1,0 +1,19 @@
+{
+ "value": {
+  "bypass_anti_bot": true,
+  "emulation.javascript_enabled": false,
+  "network.block_urls": [
+   "*://*.googlesyndication.com/*",
+   "*://*.doubleclick.net/*",
+   "*://*.googletagmanager.com/*",
+   "*://*.google-analytics.com/*",
+   "*://*.scorecardresearch.com/*",
+   "*://*.facebook.net/*",
+   "*://*.connect.facebook.net/*",
+   "*://*.hotjar.com/*",
+   "*://*.mixpanel.com/*",
+   "*://*.segment.com/*"
+  ],
+  "timeout.navigation_ms": 5000
+ }
+}

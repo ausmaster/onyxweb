@@ -1,0 +1,20 @@
+{
+ "code": 1,
+ "files": {},
+ "headers": {},
+ "installs": [],
+ "stderr": {
+  "commands": [
+   "page"
+  ],
+  "errors": [
+   "python -m onyxweb page: error: the following arguments are required: command"
+  ],
+  "options": [
+   "-h",
+   "-m"
+  ],
+  "program": "usage: python -m onyxweb page"
+ },
+ "stdout": ""
+}

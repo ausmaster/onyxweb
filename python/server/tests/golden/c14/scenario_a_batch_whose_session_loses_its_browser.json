@@ -1,0 +1,32 @@
+{
+ "built": [
+  "full"
+ ],
+ "count": 0,
+ "items": [
+  {
+   "code": null,
+   "kind": "chrome_exited",
+   "message": "Chrome exited (fake); every later call on this client fails, create a new Client (or AsyncClient) to continue",
+   "raised": "ChromeExitedError",
+   "url": "https://example.com/a"
+  },
+  {
+   "code": null,
+   "kind": "chrome_exited",
+   "message": "the browser this session's tab lived in exited, so the session is closed; its id opens a new session on the next call",
+   "raised": "ChromeExitedError",
+   "url": "https://example.com/b"
+  },
+  {
+   "code": null,
+   "kind": "chrome_exited",
+   "message": "the browser this session's tab lived in exited, so the session is closed; its id opens a new session on the next call",
+   "raised": "ChromeExitedError",
+   "url": "https://example.com/c"
+  }
+ ],
+ "reached": [
+  "https://example.com/a"
+ ]
+}

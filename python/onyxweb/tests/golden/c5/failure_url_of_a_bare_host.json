@@ -1,0 +1,11 @@
+{
+ "is": [
+  "OnyxwebError",
+  "RuntimeError"
+ ],
+ "kind": "invalid_url",
+ "message": "invalid URL: \"example.com\" (relative URL without a base); pass an absolute URL with a scheme, e.g. \"https://example.com/\"",
+ "status_code": null,
+ "type": "OnyxwebError",
+ "url": "example.com"
+}

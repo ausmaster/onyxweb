@@ -1,0 +1,9 @@
+{
+ "code": "egress_full",
+ "failure": "EgressFull",
+ "failures": {
+  "egress_full": 1
+ },
+ "kind": null,
+ "message": "the egress proxy had no place for 127.0.0.1/go: every connection it serves was held, and none had been silent long enough to close; fetch fewer pages at once, or try again."
+}

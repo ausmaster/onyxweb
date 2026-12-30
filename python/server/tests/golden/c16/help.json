@@ -1,0 +1,18 @@
+{
+ "code": 0,
+ "raised": [],
+ "started": [],
+ "stderr": "",
+ "stdout": {
+  "commands": [
+   "mcp",
+   "http"
+  ],
+  "errors": [],
+  "options": [
+   "--help"
+  ],
+  "program": "usage: onyxweb-server",
+  "variables": []
+ }
+}

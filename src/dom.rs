@@ -8,13 +8,15 @@
 //! core is `Send + Sync` — results cross Python threads, since one Client serves
 //! many — so the lazy parse sits behind a mutex rather than a `RefCell`.
 //!
-//! Element is a **by-value snapshot** — no back-reference to the source DOM.
-//! This sidesteps lifetime nightmares (scraper's ElementRef borrows from Html)
-//! and keeps Python code safe: Elements can outlive their Dom freely.
+//! Element is a **snapshot with a place**. Its tag, text, markup and attributes are copied out
+//! when a query finds it. It also keeps the shared core and its node's id. A query scoped to it
+//! selects among its descendants in that one parse, so it sees the page as the parser built it.
+//! It holds no borrow (scraper's ElementRef borrows from Html), so it can outlive its Dom.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use ego_tree::NodeId;
 use parking_lot::Mutex;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyTuple};
@@ -161,13 +163,19 @@ impl Dom {
     /// Run a CSS selector; return list of matching Elements.
     fn query(&self, selector: &str) -> PyResult<Vec<Element>> {
         let sel = parse_selector(selector)?;
-        Ok(self.with_parsed(|h| h.select(&sel).map(Element::from_ref).collect()))
+        Ok(self.with_parsed(|h| {
+            let found = h.select(&sel);
+            found.map(|e| Element::from_ref(&self.core, e)).collect()
+        }))
     }
 
     /// First match, or None.
     fn query_one(&self, selector: &str) -> PyResult<Option<Element>> {
         let sel = parse_selector(selector)?;
-        Ok(self.with_parsed(|h| h.select(&sel).next().map(Element::from_ref)))
+        Ok(self.with_parsed(|h| {
+            let first = h.select(&sel).next();
+            first.map(|e| Element::from_ref(&self.core, e))
+        }))
     }
 
     /// Count of matches.
@@ -316,14 +324,7 @@ impl Buckets {
     /// What the page displays: text under `<body>` (the whole document when there
     /// is none), with script, style, noscript and template content left out.
     fn text(&self) -> String {
-        self.core.with_parsed(|p| {
-            let body = Selector::parse("body").ok();
-            let root = body
-                .as_ref()
-                .and_then(|s| p.html.select(s).next())
-                .unwrap_or_else(|| p.html.root_element());
-            collect_text(root)
-        })
+        self.core.with_parsed(|p| displayed_text(&p.html))
     }
 
     /// The first `<title>`'s text, or `None` when the page has none.
@@ -1172,7 +1173,7 @@ fn json_to_py(py: Python<'_>, v: &Value) -> PyResult<Py<PyAny>> {
 }
 
 // ----------------------------------------------------------------------------
-// Element pyclass (by-value snapshot)
+// Element pyclass (a snapshot that keeps its place in the parse)
 // ----------------------------------------------------------------------------
 
 #[pyclass]
@@ -1186,14 +1187,16 @@ pub struct Element {
     pub html: String,
     #[pyo3(get)]
     pub inner_html: String,
-    /// This element's own attributes, snapshotted at parse time (name, value) —
-    /// a re-parse can't recover them for `<html>`/`<body>` (html5ever merges a
-    /// literal wrapper tag onto its own implicit context instead of keeping it).
+    /// This element's own attributes (name, value), copied when the query found it.
     attrs: Vec<(String, String)>,
+    /// The parse this element came from, kept so a scoped query reads that same tree.
+    core: Arc<DomCore>,
+    /// This element's node in that parse.
+    node: NodeId,
 }
 
 impl Element {
-    fn from_ref(e: ElementRef<'_>) -> Self {
+    fn from_ref(core: &Arc<DomCore>, e: ElementRef<'_>) -> Self {
         let val = e.value();
         let tag = val.name().to_string();
         let outer = e.html();
@@ -1209,6 +1212,8 @@ impl Element {
             html: outer,
             inner_html: inner,
             attrs,
+            core: Arc::clone(core),
+            node: e.id(),
         }
     }
 }
@@ -1231,17 +1236,28 @@ impl Element {
             .map(|(_, v)| v.clone())
     }
 
-    /// Nested query: parse this element's inner HTML (excludes self) as a fragment.
+    /// Every descendant matching the selector, in document order. Never this element itself.
+    ///
+    /// The selection runs in the page's own parse. Markup parsed again away from its parent
+    /// comes out different: a `<tr>` outside its table is dropped, and so is a `<body>` outside
+    /// its `<html>`.
     fn query(&self, selector: &str) -> PyResult<Vec<Element>> {
         let sel = parse_selector(selector)?;
-        let fragment = Html::parse_fragment(&self.inner_html);
-        Ok(fragment.select(&sel).map(Element::from_ref).collect())
+        Ok(self.core.with_parsed(|p| {
+            let scope = p.html.tree.get(self.node).and_then(ElementRef::wrap);
+            let found = scope.into_iter().flat_map(|scope| scope.select(&sel));
+            found.map(|e| Element::from_ref(&self.core, e)).collect()
+        }))
     }
 
+    /// The first descendant matching the selector, or None.
     fn query_one(&self, selector: &str) -> PyResult<Option<Element>> {
         let sel = parse_selector(selector)?;
-        let fragment = Html::parse_fragment(&self.inner_html);
-        Ok(fragment.select(&sel).next().map(Element::from_ref))
+        Ok(self.core.with_parsed(|p| {
+            let scope = p.html.tree.get(self.node).and_then(ElementRef::wrap);
+            let mut found = scope.into_iter().flat_map(|scope| scope.select(&sel));
+            found.next().map(|e| Element::from_ref(&self.core, e))
+        }))
     }
 
     #[pyo3(signature = (tag=None, *, class_=None, id=None, **attrs))]
@@ -1286,6 +1302,16 @@ fn parse_selector(s: &str) -> PyResult<Selector> {
     Selector::parse(s).map_err(|e| {
         pyo3::exceptions::PyValueError::new_err(format!("bad CSS selector {s:?}: {e:?}"))
     })
+}
+
+/// The text of the `<body>`, or of the whole document when it has none.
+fn displayed_text(html: &Html) -> String {
+    let body = Selector::parse("body").ok();
+    let root = body
+        .as_ref()
+        .and_then(|s| html.select(s).next())
+        .unwrap_or_else(|| html.root_element());
+    collect_text(root)
 }
 
 /// Text as the page displays it: block edges break lines, table cells keep a row together,
@@ -1367,6 +1393,73 @@ fn push_text(out: &mut String, text: &str, raw: bool) {
             out.push(' ');
         }
     }
+}
+
+/// Fewest characters of text that are content of a page's own. A bot check explains itself in
+/// less.
+const CONTENT_MIN_CHARS: usize = 2_000;
+
+/// Most links to other pages of its own host that a page without content has. A bot check offers
+/// a contact or an imprint; a page of a site offers the site.
+const OWN_LINKS_MAX: usize = 3;
+
+/// Whether the page at `url` has content of its own: text, or a way into its site.
+///
+/// Read from the parse, so script counts for nothing, however much of it a page carries.
+pub(crate) fn has_content(html: &str, url: &str) -> bool {
+    shows_content(&Html::parse_document(html), url)
+}
+
+/// Whether the page at `url` shows no content and runs script, as a bot check does.
+pub(crate) fn is_bare(html: &str, url: &str) -> bool {
+    let html = Html::parse_document(html);
+    let script = Selector::parse("script").ok();
+    script.is_some_and(|s| html.select(&s).next().is_some()) && !shows_content(&html, url)
+}
+
+fn shows_content(html: &Html, url: &str) -> bool {
+    displayed_text(html).chars().count() >= CONTENT_MIN_CHARS
+        || own_links(html, url) > OWN_LINKS_MAX
+}
+
+/// Whether a form holds the element `widget` and asks a person for nothing outside it.
+pub(crate) fn form_asks_only_for(html: &str, widget: &str) -> bool {
+    let html = Html::parse_document(html);
+    let (Ok(forms), Ok(widgets), Ok(fields)) = (
+        Selector::parse("form"),
+        Selector::parse(widget),
+        Selector::parse("input:not([type=hidden]), select, textarea"),
+    ) else {
+        return false;
+    };
+    html.select(&forms).any(|form| {
+        let inside: HashSet<NodeId> = form
+            .select(&widgets)
+            .flat_map(|w| w.select(&fields))
+            .map(|field| field.id())
+            .collect();
+        form.select(&widgets).next().is_some()
+            && form
+                .select(&fields)
+                .all(|field| inside.contains(&field.id()))
+    })
+}
+
+/// How many other pages of its own host the page at `url` links to.
+fn own_links(html: &Html, url: &str) -> usize {
+    let (Some(base), Ok(here)) = (effective_base(html, Some(url)), Url::parse(url)) else {
+        return 0;
+    };
+    let Ok(links) = Selector::parse("a[href]") else {
+        return 0;
+    };
+    html.select(&links)
+        .filter_map(|a| base.join(a.value().attr("href")?).ok())
+        .filter(|to| to.host() == here.host())
+        .map(|to| (to.path().to_string(), to.query().map(str::to_string)))
+        .filter(|(path, query)| (path.as_str(), query.as_deref()) != (here.path(), here.query()))
+        .collect::<HashSet<_>>()
+        .len()
 }
 
 /// Tags whose text is code or data, never content.

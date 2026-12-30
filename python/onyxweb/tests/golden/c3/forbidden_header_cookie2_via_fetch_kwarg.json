@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for FetchConfig\nextra_headers\n  Value error, extra_headers: cannot set 'cookie2' — Cookie2 cannot be set via extra_headers — chromium silently drops it. onyxweb does not yet expose a cookie-setting API. [type=value_error, input_value={'cookie2': 'v'}, input_type=dict]",
+ "raised": "ValidationError"
+}

@@ -1,0 +1,7 @@
+{
+ "error": "OpenFileLimit",
+ "log": [
+  "DEBUG 8 egress places: 592 open files needed, soft limit 400, hard limit 500"
+ ],
+ "message": "the egress proxy's 8 places need 592 open files, and this process may open 500 (RLIMIT_NOFILE); raise that limit, or lower ONYXWEB_SERVER_CONCURRENCY."
+}

@@ -1,0 +1,11 @@
+{
+ "is": [
+  "OnyxwebError",
+  "RuntimeError"
+ ],
+ "kind": "invalid_config",
+ "message": "invalid config: block_urls: Error -32602: Pattern \"*://*/(\\d+)\" failed to parse as a URLPattern. Write each entry as a URLPattern, e.g. \"*://*.doubleclick.net/*\".",
+ "status_code": null,
+ "type": "OnyxwebError",
+ "url": "{base}/ok"
+}

@@ -1,0 +1,11 @@
+{
+ "gone": {},
+ "held": [
+  "alpha"
+ ],
+ "held_bytes": 536,
+ "held_pages": 1,
+ "refused": {
+  "beta": "too_large: the page is 2035 bytes, over the store's 1500; raise ONYXWEB_SERVER_MAX_STORE_BYTES, or fetch a smaller page."
+ }
+}

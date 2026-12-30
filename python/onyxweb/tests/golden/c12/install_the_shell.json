@@ -1,0 +1,13 @@
+{
+ "code": 0,
+ "files": {},
+ "headers": {},
+ "installs": [
+  {
+   "engine": "shell",
+   "force": false
+  }
+ ],
+ "stderr": "",
+ "stdout": ""
+}

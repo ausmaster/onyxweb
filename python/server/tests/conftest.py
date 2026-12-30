@@ -8,14 +8,61 @@ use the real browser, which needs a Chrome from ``onyxweb --install``.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
+from os import environ
+from pathlib import Path
+from re import Match, findall
+from re import compile as re_compile
 from socket import socket
 from ssl import SSLContext
+from typing import Final
 
 import pytest
 from pytest_httpserver import HTTPServer
 
 PUBLIC = "http://93.184.216.34/"  # a public literal, so the real URL guard needs no DNS
+GOLDEN: Final[Path] = Path(__file__).parent / "golden"  # stored outputs, 1 directory a contract
+
+
+# pydantic's own wording differs between its versions: its documentation link names the
+# version, and an allowed-values list changes order. A stored output keeps neither.
+_PYDANTIC_LINK: Final = re_compile(
+    r"\n? *For further information visit https://errors\.pydantic\.dev/\S+"
+)
+_ALTERNATIVES: Final = re_compile(r"should be ((?:'[^']*', )*'[^']*' or '[^']*')")
+
+
+def _sorted_alternatives(found: Match[str]) -> str:
+    items = sorted(findall(r"'([^']*)'", found[1]))
+    return "should be " + ", ".join(f"'{i}'" for i in items[:-1]) + f" or '{items[-1]}'"
+
+
+def stable(value: object) -> object:
+    """Give a value with pydantic's version-dependent wording taken out of every string."""
+    if isinstance(value, str):
+        return _ALTERNATIVES.sub(_sorted_alternatives, _PYDANTIC_LINK.sub("", value))
+    if isinstance(value, dict):
+        return {key: stable(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [stable(item) for item in value]
+    return value
+
+
+def check_stored(contract: str, name: str, shown: object) -> None:
+    """Compare an output with its stored file.
+
+    With ``UPDATE_GOLDEN`` set, the file is rewritten and the test skips, so a rewrite never
+    shows as a pass.
+    """
+    shown = stable(shown)
+    stored = GOLDEN / contract / f"{name}.json"
+    if environ.get("UPDATE_GOLDEN"):
+        stored.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(shown, ensure_ascii=False, indent=1, sort_keys=True)
+        stored.write_text(text + "\n", encoding="utf-8")
+        pytest.skip("the stored output was rewritten; review its diff")
+    assert shown == json.loads(stored.read_text(encoding="utf-8"))
 
 
 # One page carrying every bucket category, shared by the bucket / view / search /

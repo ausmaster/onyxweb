@@ -1,0 +1,20 @@
+[
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body><div id=\"t\">MUTATED</div></body></html>",
+  "post_load_results": [
+   "MUTATED"
+  ],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

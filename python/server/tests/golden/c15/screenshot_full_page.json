@@ -1,0 +1,25 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {
+     "full_page": true
+    }
+   ],
+   "engine": "full",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": {
+    "image": "png"
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 200,
+   "type": "image/png"
+  }
+ ],
+ "then": 200
+}

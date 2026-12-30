@@ -1,0 +1,145 @@
+{
+ "buckets": {
+  "comments": "Comments · empty",
+  "forms": "Forms · empty",
+  "iframes": {
+   "records": [
+    {
+     "raw": "unused.html",
+     "srcdoc": "<p>BODY</p>",
+     "url": "{base}/unused.html",
+     "where": "inline"
+    },
+    {
+     "raw": "used.html",
+     "srcdoc": null,
+     "url": "{base}/used.html",
+     "where": "external"
+    }
+   ],
+   "reprs": [
+    "<Frame inline '{base}/unused.html'>",
+    "<Frame external '{base}/used.html'>"
+   ],
+   "table": [
+    "Iframes · 2 (1 inline, 1 external)",
+    "  #  where        size  preview",
+    "  0  inline       11 B  <p>BODY</p>",
+    "  1  external        —  {base}/used.html"
+   ]
+  },
+  "images": "Images · empty",
+  "json_ld": "JsonLd · empty",
+  "links": "Links · empty",
+  "meta": "Meta · empty",
+  "scripts": "Scripts · empty",
+  "styles": "Styles · empty"
+ },
+ "characters": 140,
+ "fetched": {
+  "records": [
+   {
+    "kind": "iframe",
+    "raw": "used.html",
+    "url": "{base}/used.html"
+   }
+  ],
+  "reprs": [
+   "<Resource iframe '{base}/used.html'>"
+  ],
+  "table": [
+   "Loaded · 1",
+   "  #  kind      preview",
+   "  0  iframe    {base}/used.html"
+  ]
+ },
+ "fields": {
+  "comments": [
+   "text"
+  ],
+  "forms": [
+   "url",
+   "raw",
+   "method",
+   "inputs"
+  ],
+  "iframes": [
+   "where",
+   "srcdoc",
+   "url",
+   "raw"
+  ],
+  "images": [
+   "url",
+   "raw",
+   "alt"
+  ],
+  "json_ld": [
+   "data"
+  ],
+  "links": [
+   "url",
+   "raw",
+   "text"
+  ],
+  "meta": [
+   "name",
+   "content"
+  ],
+  "scripts": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "type",
+   "attrs"
+  ],
+  "styles": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "media"
+  ]
+ },
+ "finds": {},
+ "main_text": "",
+ "overview": [
+  "bucket    where          n      size",
+  "──────────────────────────────────────",
+  "scripts   inline         0       0 B",
+  "          external       0         —",
+  "styles    inline         0       0 B",
+  "          external       0         —",
+  "iframes   inline         1      11 B",
+  "          external       1         —",
+  "          blank          0         —",
+  "comments                 0       0 B",
+  "forms                    0         —",
+  "meta                     0         —",
+  "json_ld                  0       0 B",
+  "links                    0         —",
+  "images                   0         —",
+  "text                             0 B",
+  "──────────────────────────────────────",
+  "total                          140 B"
+ ],
+ "published": "None",
+ "repr": "<RenderResult 140 B · 0 scripts · 0 styles · 0 forms · 0 links · 0 B text · '{base}/page.html'>",
+ "searches": [],
+ "selectors": {},
+ "sides": {
+  "content.iframes": [
+   "Iframes · 1 inline",
+   "  #     size  preview",
+   "  0     11 B  <p>BODY</p>"
+  ],
+  "resources.iframes": [
+   "Iframes · 1 external",
+   "  #  preview",
+   "  0  {base}/used.html"
+  ]
+ },
+ "text": "",
+ "title": null
+}

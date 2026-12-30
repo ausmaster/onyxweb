@@ -1,0 +1,7 @@
+{
+ "error": "RaiseRefused",
+ "log": [
+  "DEBUG 256 egress places: 800 open files needed, soft limit 256, hard limit {none}"
+ ],
+ "message": "the egress proxy's 256 places need 800 open files, and the system refused to raise this process's limit (RLIMIT_NOFILE) from 256 to 800; raise the system's cap on open files per process."
+}

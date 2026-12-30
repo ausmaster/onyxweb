@@ -1,0 +1,20 @@
+{
+ "value": {
+  "actions": [],
+  "block_navigation": false,
+  "block_urls": [],
+  "bypass_anti_bot": null,
+  "extra_headers": {
+   "DNT": "1",
+   "User-Agent": "Bot/1.0",
+   "X-Custom": "ok"
+  },
+  "hash_navigation": null,
+  "post_load_scripts": [],
+  "scripts": [],
+  "timeout_ms": null,
+  "wait_after_ms": null,
+  "wait_after_post_load_ms": null,
+  "wait_until": null
+ }
+}

@@ -1,0 +1,11 @@
+{
+ "is": [
+  "OnyxwebError",
+  "RuntimeError"
+ ],
+ "kind": "connection_refused",
+ "message": "nothing accepted a connection to {refused}/; the host resolves, but that port is closed",
+ "status_code": null,
+ "type": "OnyxwebError",
+ "url": "{refused}/"
+}

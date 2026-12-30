@@ -1,0 +1,11 @@
+{
+ "is": [
+  "OnyxwebError",
+  "RuntimeError"
+ ],
+ "kind": "tls_failure",
+ "message": "TLS to {secure}/ failed (net::ERR_CERT_AUTHORITY_INVALID); pass ignore_https_errors=True only if you mean to trust that certificate",
+ "status_code": null,
+ "type": "OnyxwebError",
+ "url": "{secure}/"
+}

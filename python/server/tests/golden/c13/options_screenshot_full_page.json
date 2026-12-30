@@ -1,0 +1,17 @@
+{
+ "asked": [
+  [
+   "https://site0.test/",
+   {
+    "full_page": true
+   }
+  ]
+ ],
+ "blocks": [
+  "text",
+  "image"
+ ],
+ "built": [
+  "full"
+ ]
+}

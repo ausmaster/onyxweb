@@ -1,0 +1,18 @@
+{
+ "asked": [
+  [
+   "https://site0.test/",
+   {
+    "block_urls": [
+     "*://*.ads.test/*"
+    ]
+   }
+  ]
+ ],
+ "blocks": [
+  "text"
+ ],
+ "built": [
+  "full"
+ ]
+}

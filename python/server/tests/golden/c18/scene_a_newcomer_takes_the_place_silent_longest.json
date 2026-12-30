@@ -1,0 +1,12 @@
+[
+ "oldest answered: HTTP/1.1 200 Connection Established",
+ "quiet answered: HTTP/1.1 200 Connection Established",
+ "newest answered: HTTP/1.1 200 Connection Established",
+ "oldest echoes: b'ping'",
+ "newcomer answered: HTTP/1.1 200 Connection Established",
+ "quiet rest: b''",
+ "oldest echoes: b'ping'",
+ "newest echoes: b'ping'",
+ "newcomer echoes: b'ping'",
+ "held 3, waiting 0, evicted 1, turned away 0, refused 0, dialled 4, floor 0.4 s"
+]

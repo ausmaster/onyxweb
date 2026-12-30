@@ -1,0 +1,14 @@
+{
+ "value": {
+  "architecture": "x86",
+  "bitness": null,
+  "brands": null,
+  "form_factors": null,
+  "full_version_list": null,
+  "mobile": false,
+  "model": "",
+  "platform": "Windows",
+  "platform_version": "",
+  "wow64": false
+ }
+}

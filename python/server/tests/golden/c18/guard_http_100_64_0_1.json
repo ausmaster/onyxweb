@@ -1,0 +1,4 @@
+{
+ "message": "'http://100.64.0.1/' points at a private or internal address (100.64.0.1); only public addresses are fetched.",
+ "refused": "refused_url"
+}

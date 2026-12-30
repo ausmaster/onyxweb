@@ -1,0 +1,33 @@
+{
+ "built": [
+  "full"
+ ],
+ "client_kwargs": null,
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {},
+  "retries": 0
+ },
+ "log": [
+  "fetch_all 93.184.216.34/ engine=full ok in {ms} status=0"
+ ],
+ "outcome": {
+  "final_url": "http://93.184.216.34/",
+  "is": "both"
+ },
+ "reached": [
+  [
+   "http://93.184.216.34/",
+   {
+    "block_urls": [
+     "*://*.ads.test/*"
+    ],
+    "bypass_anti_bot": true,
+    "format": "webp",
+    "full_page": true,
+    "quality": 30,
+    "wait_after_ms": 5
+   }
+  ]
+ ]
+}

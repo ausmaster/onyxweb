@@ -1,0 +1,43 @@
+[
+ {
+  "console": {
+   "count": 1000,
+   "head": [
+    [
+     "error",
+     "e0"
+    ],
+    [
+     "error",
+     "e1"
+    ],
+    [
+     "error",
+     "e2"
+    ]
+   ],
+   "sha256 of the sorted items": "61c06fc574f9e957"
+  },
+  "errors": {
+   "count": 1000,
+   "head": [
+    "e0",
+    "e1",
+    "e2"
+   ],
+   "sha256 of the sorted items": "93e1debce082f038"
+  },
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head><script>for (let i = 0; i < 500; i++) { console.error('e' + i); setTimeout(() => { throw new Error('t' + i); }, 0); }</script></head><body></body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

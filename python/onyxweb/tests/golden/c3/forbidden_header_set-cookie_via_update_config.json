@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for ClientConfig\nnetwork.extra_headers\n  Value error, extra_headers: cannot set 'Set-Cookie' — Set-Cookie is a response header; setting it on a request is meaningless. [type=value_error, input_value={'Set-Cookie': 'v'}, input_type=dict]",
+ "raised": "ValidationError"
+}

@@ -1,0 +1,16 @@
+{
+ "asked": [
+  [
+   "https://site0.test/",
+   {
+    "wait_after_ms": 250
+   }
+  ]
+ ],
+ "blocks": [
+  "text"
+ ],
+ "built": [
+  "full"
+ ]
+}

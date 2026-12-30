@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for ClientConfig\nnetwork.extra_headers\n  Value error, extra_headers: cannot set 'Origin' — chromium computes Origin from the request URL and CORS state; override is ignored. [type=value_error, input_value={'Origin': 'v'}, input_type=dict]",
+ "raised": "ValidationError"
+}

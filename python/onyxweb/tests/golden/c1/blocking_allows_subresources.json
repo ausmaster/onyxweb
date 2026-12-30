@@ -1,0 +1,36 @@
+[
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body>ready<img src=\"/asset.png\"><script src=\"/asset.js\"></script><div style=\"background: url(&quot;/bg.png&quot;);\">x</div></body></html>",
+  "post_load_results": [
+   1
+  ],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ],
+   [
+    "/api/data",
+    "{base}/"
+   ],
+   [
+    "/asset.js",
+    "{base}/"
+   ],
+   [
+    "/asset.png",
+    "{base}/"
+   ],
+   [
+    "/bg.png",
+    "{base}/"
+   ]
+  ],
+  "status_code": 200
+ }
+]

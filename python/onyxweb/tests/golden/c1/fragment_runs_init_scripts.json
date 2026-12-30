@@ -1,0 +1,38 @@
+[
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body><div id=\"out\">not_hooked</div><script>document.getElementById('out').textContent = (window.__hooked === true ? 'hooked' : 'not_hooked');</script></body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ },
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/#x",
+  "headers": {},
+  "html": "<html><head></head><body><div id=\"out\">hooked</div><script>document.getElementById('out').textContent = (window.__hooked === true ? 'hooked' : 'not_hooked');</script></body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ],
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

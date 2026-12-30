@@ -80,8 +80,7 @@ fn _set_rust_log_level(level: &str) -> PyResult<()> {
     Ok(())
 }
 
-// PyO3 0.28 made modules declare they run without the GIL by default. onyxweb is untested on a
-// free-threaded interpreter, so the module still asks one to turn the GIL on, as it did before.
+// onyxweb is untested on a free-threaded interpreter, so the module asks one to turn the GIL on.
 #[pymodule(gil_used = true)]
 #[pyo3(name = "_onyxweb")]
 fn onyxweb_module(m: &Bound<'_, PyModule>) -> PyResult<()> {

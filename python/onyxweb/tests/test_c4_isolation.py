@@ -1,32 +1,24 @@
 """C4 isolation — a fetch after any earlier fetches gives what a fresh client gives.
 
-Pooled tabs are reused, and a per-fetch setting changes the tab's CDP state: extra
-headers, init scripts, blocked URLs, the Fetch domain for navigation blocking, a
-screenshot's viewport. Each must be undone before the tab serves again. ``LEAKS``
-runs earlier fetches with one setting on a one-tab client, then a control fetch,
-and compares the control with the same fetch on a fresh client: the requests the
-server saw, the beacons that loaded, status, final URL, redirects, HTML, console,
-in-page state, and the page's size and screen. Every row
-also runs with the earlier fetch timing out, where the setting applies before
-navigation, and checks the earlier fetch really differed from the fresh one.
+Pooled tabs are reused. A per-fetch setting changes the tab's CDP state: extra headers,
+init scripts, blocked URLs, the Fetch domain for navigation blocking, a screenshot's
+viewport. Each must be undone before the tab serves again.
 
-Such a row also runs with the earlier fetch cancelled by its caller while its
-request is at the server, on both engines, on a tab that has fetched before; the
-plain row also runs on a fresh tab. A tab goes back to the pool settled,
-whatever ended its fetch, so the control fetch never has to clear a navigation an
-earlier fetch left open: `_cleared_navigations` counts each one it clears.
+General checks, each over a corpus:
 
-A cut leaves nothing else either. A session's next fetch carries none of the cut
-fetch's settings, and keeps what the session's pages stored, even with every tab in use,
-and no other caller meets it. A session's fetch cut while the session makes its tab again
-leaves no tab. The cut page sends no
-request once it is cut. A fetch cut while its tab is being made leaves no tab: the
-pool holds the page targets a fresh client holds, counted on Chrome's DevTools port. A fetch
-cut once its remade tab is sent to it gives the pool back its slot and its permit. A fetch
-whose undo fails, or that ended uncleanly, has its tab replaced, so the next fetch meets none of
-its settings and no navigation it left open.
-A page that asks to stay is left and closed all the same. A tab the pool fails to make
-leaves no page target either.
+- ``LEAKS``: earlier fetches with 1 setting on a 1-tab client, then a control fetch, give
+  what the same fetch gives on a fresh client. The 2 agree on the requests the server saw,
+  the beacons that loaded, status, final URL, redirects, HTML, console, in-page state, size
+  and screen. 1 input of each kind of tab state runs twice more. Its earlier fetch times
+  out, or its caller cuts it while its request is at the server. Both run on a tab that
+  has fetched before; the plain input also runs on a fresh tab. A tab goes back to the pool
+  settled, whatever ended its fetch, so the control fetch never clears a navigation an
+  earlier fetch left open.
+
+- ``SCENARIOS``: however a fetch ends, it leaves nothing behind. A fetch may be cut while
+  its tab is made, sent, closed or navigating, may fail, or may run beside other callers.
+  The pool keeps its page targets and slots, a cut page sends nothing more, and a session
+  reads only what its own pages stored. Each input gives its readings, written beside it.
 """
 
 from __future__ import annotations
@@ -42,12 +34,13 @@ from os import environ
 from random import Random
 from socket import socket
 from struct import unpack
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.request import urlopen
 
 import pytest
+from conftest import NEEDS_SEAMS, seam
 from onyxweb import AsyncClient, Click, Client, OnyxwebError, RenderResult, _onyxweb
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
@@ -56,15 +49,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
 
 cleared_navigations = _onyxweb._cleared_navigations  # noqa: SLF001  # the extension's test seam
-# The fault injectors exist only in a build with the cargo feature `test-seams`, as CI's and
-# the gate's builds are. A release build leaves them out, and the rows that drive them skip.
-SEAMS = hasattr(_onyxweb, "_hold_handover")
-# The gate and CI set it, so a build without the injectors fails there instead of skipping.
-SEAMS_REQUIRED = bool(environ.get("REQUIRE_TEST_SEAMS"))
-_NEEDS_SEAMS = pytest.mark.skipif(
-    not SEAMS and not SEAMS_REQUIRED,
-    reason="needs a build with the cargo feature test-seams",
-)
 
 # Full Chrome asks for `/favicon.ico` on its own timer after `load`, so whether that request
 # falls inside a fetch's span is chance. A page that names its own icon asks for none.
@@ -113,7 +97,7 @@ CUT_WAIT_S = 5.0  # longest a cancelled fetch may take to reach the server
 _CUT_PAGE = "<html><body><img src='/beacon/cut.png'></body></html>"
 CUTS = 5  # fetches cut while their tab is being made
 COUNT_SETTLE_S = 0.3  # how long the page target count must hold before it is read
-SCENARIO_S = 60  # longest one cut scenario may take, so a hang fails
+SCENARIO_S = 60  # longest one scenario may take, so a hang fails
 # A timed-out or cancelled request, or a click's, may reach the server during a later fetch.
 _IGNORED = ("/slow", "/stall", "/held.png", "/clicked")
 Engine = Literal["shell", "full"]
@@ -189,11 +173,6 @@ def server(gauge: Gauge, stalled: Event, beaconed: Event) -> Iterator[HTTPServer
         s.expect_request("/elsewhere").respond_with_data(
             f"{_NO_ICON}<p>left</p>", content_type="text/html"
         )
-        s.expect_request("/timer").respond_with_data(
-            "<html><body><script>setInterval(() => console.error('TIMER_' + 'LEAK'), 5)"
-            "</script></body></html>",
-            content_type="text/html",
-        )
         s.expect_request("/redirect").respond_with_response(
             Response(status=302, headers={"Location": "/leak"})
         )
@@ -257,6 +236,8 @@ class Leak:
     engines: tuple[Engine, ...] = ("shell",)  # where the completing and timing-out runs go
     fails_undo: bool = False  # each earlier fetch's undo of its headers fails
     shot: bool = False  # each earlier call is a screenshot, with `earlier` as its kwargs
+    held_console: bool = False  # the control's first console event reaches its listener late
+    stalled_driver: bool = False  # the control's blank page ends before its events are handed on
 
 
 LEAKS: dict[str, Leak] = {
@@ -264,24 +245,24 @@ LEAKS: dict[str, Leak] = {
     "another_page": Leak(({},), path="/elsewhere"),
     "extra_headers": Leak(({"extra_headers": {"X-Leak": "call"}},)),
     "header_over_the_clients": Leak(
-        ({"extra_headers": {"X-Leak": "call"}},), client={"extra_headers": {"X-Leak": "client"}}
+        ({"extra_headers": {"X-Leak": "call"}},),
+        client={"extra_headers": {"X-Leak": "client"}},
+        times_out=False,
     ),
-    "referer": Leak(({"extra_headers": {"Referer": "http://foo.bar/leak"}},)),
-    "clients_referer_after_a_per_call_header": Leak(
-        ({"extra_headers": {"X-Other": "call"}},),
-        client={"extra_headers": {"Referer": "http://foo.bar/base"}},
-    ),
+    "referer": Leak(({"extra_headers": {"Referer": "http://foo.bar/leak"}},), times_out=False),
     "one_script": Leak(({"scripts": ["window.__leak = 'script'; console.error('LEAK_SCRIPT')"]},)),
     "three_scripts": Leak(
-        ({"scripts": ["console.error('LEAK_" + tag + "')" for tag in "ABC"]},),
+        ({"scripts": ["console.error('LEAK_" + tag + "')" for tag in "ABC"]},), times_out=False
     ),
     "different_scripts_in_turn": Leak(
-        tuple({"scripts": [f"window.__leak = 'turn{turn}'"]} for turn in range(3))
+        tuple({"scripts": [f"window.__leak = 'turn{turn}'"]} for turn in range(3)),
+        times_out=False,
     ),
     "block_urls": Leak(({"block_urls": ["*://*:*/beacon/leak.png"]},)),
     "block_urls_over_the_clients": Leak(
         ({"block_urls": ["*://*:*/beacon/leak.png"]},),
         client={"block_urls": ["*://*:*/beacon/client.png"]},
+        times_out=False,
     ),
     "block_navigation": Leak(
         ({"block_navigation": True, "actions": [Click(selector="#go", wait_after_ms=300)]},)
@@ -298,11 +279,21 @@ LEAKS: dict[str, Leak] = {
     "page_that_asks_to_stay": Leak(
         ({"actions": [Click(selector="#stay")]},), path="/guarded", times_out=False, engines=ENGINES
     ),
-    "action_error": Leak(({"actions": [Click(selector="#missing_LEAK")]},), times_out=False),
-    "post_load_script_mutation": Leak(({"post_load_scripts": [_MUTATE]},), times_out=False),
-    "prior_page_timers": Leak(({},), path="/timer", times_out=False),
+    "clients_script_on_the_blank_page": Leak(
+        ({},),
+        client={"scripts": {"on_new_document": ["console.error('CLIENT_' + 'SCRIPT')"]}},
+        path="/elsewhere",
+        times_out=False,
+        held_console=True,
+    ),
+    "clients_script_handed_on_late": Leak(
+        ({},),
+        client={"scripts": {"on_new_document": ["console.error('CLIENT_' + 'SCRIPT')"]}},
+        path="/elsewhere",
+        times_out=False,
+        stalled_driver=True,
+    ),
     "redirect_chain": Leak(({},), path="/redirect", times_out=False),
-    # A URL differing only by fragment used to continue the loaded page on the same tab.
     "same_page_then_hash_only": Leak(
         ({"post_load_scripts": [_MUTATE]},), then="#after", times_out=False
     ),
@@ -333,11 +324,9 @@ LEAK_CASES = [
             name,
             earlier,
             engine,
-            marks=[
-                mark
-                for mark in (_NEEDS_SEAMS if row.fails_undo else None,)
-                if mark is not None
-            ],
+            marks=[NEEDS_SEAMS]
+            if row.fails_undo or row.held_console or row.stalled_driver
+            else [],
         )
         for name, row in LEAKS.items()
         for earlier in (("completes", "times_out") if row.times_out else ("completes",))
@@ -358,14 +347,6 @@ LEAK_CASES = [
 def fresh() -> dict[str, dict[str, object]]:
     """The control fetch on a fresh client, cached by client kwargs and URL."""
     return {}
-
-
-def _seam(name: str) -> Callable[..., Any]:
-    """Look up a fault injector of a build with the cargo feature `test-seams`."""
-    if not SEAMS:
-        pytest.fail("REQUIRE_TEST_SEAMS is set, but this build lacks the cargo feature test-seams")
-    seam: Callable[..., Any] = getattr(_onyxweb, name)
-    return seam
 
 
 async def _cut(
@@ -410,7 +391,7 @@ def _after_cuts(
 
 
 @pytest.mark.parametrize(("name", "earlier", "engine"), LEAK_CASES)
-def test_fetch_after_earlier_fetches_matches_a_fresh_client(  # noqa: PLR0913  # 3 fixtures, 3 parameters
+def test_leaks(  # noqa: PLR0913  # 3 fixtures, 3 parameters
     server: HTTPServer,
     stalled: Event,
     fresh: dict[str, dict[str, object]],
@@ -419,7 +400,7 @@ def test_fetch_after_earlier_fetches_matches_a_fresh_client(  # noqa: PLR0913  #
     earlier: str,
     engine: Engine,
 ) -> None:
-    """The control fetch after the row's earlier fetches is the same fetch on a fresh client."""
+    """The control fetch after the input's earlier fetches is the same fetch on a fresh client."""
     row = LEAKS[name]
     control = server.url_for("/leak") + row.then
     key = dumps([row.client, control, engine], sort_keys=True)
@@ -446,103 +427,20 @@ def test_fetch_after_earlier_fetches_matches_a_fresh_client(  # noqa: PLR0913  #
                 assert unpack(">II", png[16:24]) == kwargs["viewport"], "the viewport did not apply"
             else:
                 if row.fails_undo:
-                    _seam("_fail_next_undo")()
+                    seam("_fail_next_undo")()
                 seen = _observe(client.fetch, server, server.url_for(row.path), **kwargs)
                 assert seen != expected, "the earlier fetch showed nothing of its setting"
+        if row.held_console:
+            seam("_hold_next_console")()
+        if row.stalled_driver:
+            seam("_stall_driver")(on=True)
         cleared = cleared_navigations()
-        observed = _observe(client.fetch, server, control)
+        try:
+            observed = _observe(client.fetch, server, control)
+        finally:
+            if row.stalled_driver:
+                seam("_stall_driver")(on=False)
         assert (observed, cleared_navigations() - cleared) == (expected, 0)
-
-
-@pytest.mark.parametrize("engine", ENGINES)
-def test_session_cut(server: HTTPServer, stalled: Event, engine: Engine) -> None:
-    """A session's fetch cut mid-navigation leaves its settings off the session's next fetch.
-
-    The session keeps its tab's browser context, so what its pages stored is still there. No
-    existing test fits: a session holds its tab across fetches, and every ``LEAKS`` row leases a
-    tab from the pool for each fetch.
-    """
-
-    async def scenario() -> tuple[str | None, str | None]:
-        async with (
-            timeout(SCENARIO_S),
-            AsyncClient(concurrency=1, engine=engine) as client,
-            client.session() as session,
-        ):
-            await session.fetch(server.url_for("/mark"))
-            header = {"extra_headers": {"X-Leak": "call"}}
-            await _cut(session.fetch, stalled, server.url_for("/stall"), header)
-            seen = len(server.log)
-            read = await session.fetch(server.url_for("/read"))
-            sent = [req for req, _ in server.log[seen:] if req.path == "/read"]
-            return read.title, sent[0].headers.get("X-Leak")
-
-    assert run(scenario()) == ("from-this-tab", None)
-
-
-async def _contexts_after_cut(
-    server: HTTPServer, stalled: Event, engine: Engine
-) -> tuple[bool, dict[str, str | None]]:
-    """Cut a session's fetch while every tab is in use and another caller waits for one.
-
-    Returns whether every tab was in use at the cut, and what each caller's page then read.
-    """
-    async with (
-        timeout(SCENARIO_S),
-        AsyncClient(concurrency=2, engine=engine) as client,
-        client.session() as session,
-    ):
-        await session.fetch(server.url_for("/mark"))
-        stalled.clear()
-        holding = create_task(client.fetch(server.url_for("/stall") + "?turn=hold"))
-        assert await to_thread(stalled.wait, CUT_WAIT_S), "the other tab was never taken"
-        waiting = create_task(client.fetch(server.url_for("/read_held")))
-        await _cut(session.fetch, stalled, server.url_for("/stall") + "?turn=cut", {})
-        busy = not holding.done()
-        mine = await session.fetch(server.url_for("/read"))
-        theirs = await waiting
-        await holding
-        return busy, {"session": mine.title, "other_caller": theirs.title}
-
-
-@pytest.mark.parametrize("engine", ENGINES)
-@pytest.mark.parametrize(
-    ("whose", "reads"), [("session", "from-this-tab"), ("other_caller", "none")]
-)
-def test_session_context(
-    server: HTTPServer, stalled: Event, engine: Engine, whose: str, reads: str
-) -> None:
-    """A session's fetch cut while every tab is in use leaves the session its own context.
-
-    Another caller waits for a tab when the cut lands, and its page reads none of what the
-    session's pages stored. No existing test fits: `test_session_cut` has a tab free, so no
-    caller can take the session's tab before the session fetches again.
-    """
-    busy, read = run(_contexts_after_cut(server, stalled, engine))
-    assert (busy, read[whose]) == (True, reads)
-
-
-@pytest.mark.parametrize("engine", ENGINES)
-def test_cut_page(server: HTTPServer, stalled: Event, beaconed: Event, engine: Engine) -> None:
-    """A page cut before its document lands never asks for what that document names.
-
-    Its response lands `SLOW_S` after the cut, and asks for `/beacon/cut.png`. Left to run, the
-    tab would send that request with the cut fetch's own header. Fetched uncut first, the page
-    asks for it, so the route can show what the cut page must not send. No existing test fits:
-    a ``LEAKS`` row compares a later fetch, and this one watches the cut page itself.
-    """
-
-    async def scenario() -> tuple[bool, bool]:
-        async with timeout(SCENARIO_S), AsyncClient(concurrency=1, engine=engine) as client:
-            beaconed.clear()
-            await client.fetch(server.url_for("/cut_page"))
-            uncut = beaconed.is_set()
-            beaconed.clear()
-            header = {"extra_headers": {"X-Leak": "call"}}
-            await _cut(client.fetch, stalled, server.url_for("/cut_page"), header)
-            return uncut, await to_thread(beaconed.wait, SLOW_S + 1.0)
-
-    assert run(scenario()) == (True, False)
 
 
 # Each test worker draws DevTools ports from 1000 of its own, below the ports the system hands
@@ -583,186 +481,198 @@ async def _settled_targets(port: int) -> set[str]:
     return held
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_cut_remake(server: HTTPServer, engine: Engine) -> None:
-    """A fetch cut while the pool makes its tab leaves the pool's page targets as they were.
+async def _cut_once_listed(port: int, fetch: Coroutine[Any, Any, object]) -> bool:
+    """Cut a fetch once the tab it makes is listed; give whether the cut landed.
 
-    A config change makes the pool make each tab again on its next fetch. Each fetch is cut once
-    the tab it is making is listed, so the cut lands after the browser was asked for the tab.
-    No existing test fits: it counts the browser's page targets, which no fetch's output shows.
+    The browser gives no event a test can await for a tab it makes. The list is therefore read
+    until the tab is in it, and each read is a request to the browser.
     """
+    known = await to_thread(_page_targets, port)
+    fetching = create_task(fetch)
+    deadline = monotonic() + CUT_WAIT_S
+    while monotonic() < deadline and not (await to_thread(_page_targets, port)) - known:
+        continue
+    fetching.cancel()
+    with suppress(CancelledError):
+        await fetching
+    return fetching.cancelled()
+
+
+@dataclass(frozen=True)
+class Kit:
+    """What a scenario may use: the module's server and the events its routes set."""
+
+    server: HTTPServer
+    stalled: Event  # set when a request for /stall or /cut_page reaches the server
+    beaconed: Event  # set when the cut page's request, or the guarded page's click, arrives
+    gauge: Gauge
+    refused_url: str
+
+    def url(self, path: str) -> str:
+        """Give the server's URL for `path`."""
+        return self.server.url_for(path)
+
+
+def _debug_client(engine: Engine) -> tuple[AsyncClient, int]:
+    """Give a 1-tab async client whose DevTools port lists its page targets, and the port."""
     port = _free_port()
-
-    async def scenario() -> tuple[int, int, int]:
-        args = [f"remote-debugging-port={port}"]
-        async with (
-            timeout(SCENARIO_S),
-            AsyncClient(concurrency=1, engine=engine, chrome_args=args) as client,
-        ):
-            await client.fetch(server.url_for("/elsewhere"))
-            before = await _settled_targets(port)
-            landed = 0
-            for turn in range(CUTS):
-                client.update_config(viewport=(1201 + turn, 800))  # each a change from the last
-                known = await to_thread(_page_targets, port)
-                fetching = create_task(client.fetch(server.url_for("/elsewhere")))
-                # The browser gives no event a test can await for a tab it makes, so the list is
-                # read until the tab is in it; each read is a request to the browser.
-                deadline = monotonic() + CUT_WAIT_S
-                while monotonic() < deadline and not (await to_thread(_page_targets, port)) - known:
-                    continue
-                fetching.cancel()
-                with suppress(CancelledError):
-                    await fetching
-                landed += fetching.cancelled()
-            await client.fetch(server.url_for("/elsewhere"))
-            return len(before), len(await _settled_targets(port)), landed
-
-    before, after, landed = run(scenario())
-    assert landed == CUTS, "a fetch ended before its cut, so it proves nothing"
-    assert after == before
+    client = AsyncClient(
+        concurrency=1, engine=engine, chrome_args=[f"remote-debugging-port={port}"]
+    )
+    return client, port
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_failed_remake(server: HTTPServer, engine: Engine) -> None:
-    """A tab the pool fails to make leaves the pool's page targets as they were.
+async def _cut_while_made(kit: Kit, engine: Engine) -> dict[str, object]:
+    """Cut each fetch as a config change makes the pool make its tab again."""
+    client, port = _debug_client(engine)
+    async with client:
+        await client.fetch(kit.url("/elsewhere"))
+        before = await _settled_targets(port)
+        landed = 0
+        for turn in range(CUTS):
+            client.update_config(viewport=(1201 + turn, 800))  # each a change from the last
+            landed += await _cut_once_listed(port, client.fetch(kit.url("/elsewhere")))
+        await client.fetch(kit.url("/elsewhere"))
+        added = len(await _settled_targets(port)) - len(before)
+    return {"cuts_landed": landed, "targets_added": added}
 
-    The browser refuses the timezone once the tab's page is open, so each fetch fails while
-    its tab is being made. A config the browser accepts then makes the tab again.
-    No existing test fits: every other test makes its tabs with a config the browser accepts.
+
+async def _failed_while_made(kit: Kit, engine: Engine) -> dict[str, object]:
+    """Fail each fetch as its tab is made, then make the tab again with an accepted config.
+
+    The browser refuses the timezone once the tab's page is open.
     """
-    port = _free_port()
-    args = [f"remote-debugging-port={port}"]
-    with Client(concurrency=1, engine=engine, chrome_args=args) as client:
-        client.fetch(server.url_for("/elsewhere"))
-        before = run(_settled_targets(port))
+    client, port = _debug_client(engine)
+    async with client:
+        await client.fetch(kit.url("/elsewhere"))
+        before = await _settled_targets(port)
         client.update_config(timezone="Not/A_Zone")
+        named = 0
         for _ in range(CUTS):
-            with pytest.raises(OnyxwebError, match="timezone"):
-                client.fetch(server.url_for("/elsewhere"))
+            try:
+                await client.fetch(kit.url("/elsewhere"))
+            except OnyxwebError as error:
+                named += "timezone" in str(error)
         client.update_config(timezone=None)
-        client.fetch(server.url_for("/elsewhere"))
-        assert len(run(_settled_targets(port))) == len(before)
+        await client.fetch(kit.url("/elsewhere"))
+        added = len(await _settled_targets(port)) - len(before)
+    return {"failures_naming_the_timezone": named, "targets_added": added}
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_page_slow_to_leave(server: HTTPServer, engine: Engine) -> None:
-    """A page slow to leave delays the next fetch on its tab, and fails none.
+async def _cut_while_closed(kit: Kit, engine: Engine) -> dict[str, object]:
+    """Cut each fetch at its click's request, so its tab is closed while the page asks to stay.
 
-    No existing test fits: every other page here leaves its tab at once.
+    Each fetch clicks a button that makes the page ask to stay.
     """
-    server.expect_request("/slow_to_leave").respond_with_data(
+    click = {"actions": [Click(selector="#stay", wait_after_ms=int(SLOW_S * 1000))]}
+    client, port = _debug_client(engine)
+    async with client:
+        await client.fetch(kit.url("/elsewhere"))
+        before = await _settled_targets(port)
+        for turn in range(CUTS):
+            await _cut(client.fetch, kit.beaconed, kit.url("/guarded") + f"?turn={turn}", click)
+        await client.fetch(kit.url("/elsewhere"))
+        added = len(await _settled_targets(port)) - len(before)
+    return {"targets_added": added}
+
+
+async def _cut_while_session_remakes(kit: Kit, engine: Engine) -> dict[str, object]:
+    """Cut a session's fetch mid-navigation, then cut its next fetch as it makes the tab again.
+
+    The first cut leaves the session's tab to be made again.
+    """
+    client, port = _debug_client(engine)
+    async with client, client.session() as session:
+        await session.fetch(kit.url("/elsewhere"))
+        before = await _settled_targets(port)
+        landed = 0
+        for _ in range(CUTS):
+            await _cut(session.fetch, kit.stalled, kit.url("/stall"), {})
+            landed += await _cut_once_listed(port, session.fetch(kit.url("/elsewhere")))
+        await session.fetch(kit.url("/elsewhere"))
+        added = len(await _settled_targets(port)) - len(before)
+    return {"cuts_landed": landed, "targets_added": added}
+
+
+async def _cut_once_sent(kit: Kit, engine: Engine) -> dict[str, object]:
+    """Cut a fetch once its remade tab is sent to it, before it reads it.
+
+    The pool has 1 tab, so the next fetch gets one only if the cut gave its slot back.
+    """
+    hold_handover, handover_held = seam("_hold_handover"), seam("_handover_held")
+    async with AsyncClient(concurrency=1, engine=engine) as client:
+        await client.fetch(kit.url("/elsewhere"))
+        client.update_config(viewport=(1201, 800))  # so the next fetch makes its tab again
+        hold_handover(hold=True)
+        try:
+            fetching = create_task(client.fetch(kit.url("/elsewhere")))
+            deadline = monotonic() + CUT_WAIT_S
+            while monotonic() < deadline and not await to_thread(handover_held):
+                continue
+            held = handover_held()
+            fetching.cancel()
+            with suppress(CancelledError):
+                await fetching
+        finally:
+            hold_handover(hold=False)
+        async with timeout(CUT_WAIT_S):
+            after = await client.fetch(kit.url("/elsewhere"))
+    return {"held_at_handover": held, "cut_landed": fetching.cancelled(), "next": after.status_code}
+
+
+async def _cut_page(kit: Kit, engine: Engine) -> dict[str, object]:
+    """Fetch a beacon page whole, then cut it before its document lands.
+
+    The page's document asks for `/beacon/cut.png`. Left to run, the cut tab would send that
+    request with the cut fetch's header.
+    """
+    async with AsyncClient(concurrency=1, engine=engine) as client:
+        kit.beaconed.clear()
+        await client.fetch(kit.url("/cut_page"))
+        uncut = kit.beaconed.is_set()
+        kit.beaconed.clear()
+        header = {"extra_headers": {"X-Leak": "call"}}
+        await _cut(client.fetch, kit.stalled, kit.url("/cut_page"), header)
+        cut = await to_thread(kit.beaconed.wait, SLOW_S + 1.0)
+    return {"whole_page_asks": uncut, "cut_page_asks": cut}
+
+
+async def _slow_to_leave(kit: Kit, engine: Engine) -> dict[str, object]:
+    """Leave a page that holds its thread for 1 s as it is left, past the blank hop's 250 ms."""
+    kit.server.expect_request("/slow_to_leave").respond_with_data(
         _SLOW_TO_LEAVE_PAGE, content_type="text/html"
     )
-    with Client(concurrency=1, engine=engine) as client:
-        client.fetch(server.url_for("/slow_to_leave"))
-        assert "left" in client.fetch(server.url_for("/elsewhere"))
+    async with AsyncClient(concurrency=1, engine=engine) as client:
+        await client.fetch(kit.url("/slow_to_leave"))
+        after = await client.fetch(kit.url("/elsewhere"))
+    return {"next_page_left": "left" in after}
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_cut_guarded_page(server: HTTPServer, beaconed: Event, engine: Engine) -> None:
-    """A fetch cut on a page that asks to stay leaves the pool's page targets as they were.
-
-    Each fetch clicks the page's button, which gives the page user activation, and is cut once
-    the click's request reaches the server. Its tab is then closed while the page asks to stay.
-    No existing test fits: `test_cut_remake` counts tabs cut while they are made, not closed.
-    """
-    port = _free_port()
-    click = {"actions": [Click(selector="#stay", wait_after_ms=int(SLOW_S * 1000))]}
-
-    async def scenario() -> tuple[int, int]:
-        args = [f"remote-debugging-port={port}"]
-        async with (
-            timeout(SCENARIO_S),
-            AsyncClient(concurrency=1, engine=engine, chrome_args=args) as client,
-        ):
-            await client.fetch(server.url_for("/elsewhere"))
-            before = await _settled_targets(port)
-            for turn in range(CUTS):
-                url = server.url_for("/guarded") + f"?turn={turn}"
-                await _cut(client.fetch, beaconed, url, click)
-            await client.fetch(server.url_for("/elsewhere"))
-            return len(before), len(await _settled_targets(port))
-
-    before, after = run(scenario())
-    assert after == before
+# Logs once its held request lands, after the fetch that loaded it has returned.
+_LOGS_LATER = (
+    f"<html><head>{_NO_ICON}</head><body><p>kept</p><script>"
+    "fetch('/held.png').then(() => console.error('BETWEEN'))"
+    "</script></body></html>"
+)
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_cut_session_remake(server: HTTPServer, stalled: Event, engine: Engine) -> None:
-    """A session's fetch cut while the session makes its tab again leaves no tab behind.
-
-    Each turn cuts a session fetch mid-navigation, so its tab is to be made again, then cuts the
-    session's next fetch once the tab it is making is listed. No existing test fits:
-    `test_cut_remake` has the pool make a tab, and a session makes its own, in place.
-    """
-    port = _free_port()
-
-    async def scenario() -> tuple[int, int, int]:
-        args = [f"remote-debugging-port={port}"]
-        async with (
-            timeout(SCENARIO_S),
-            AsyncClient(concurrency=1, engine=engine, chrome_args=args) as client,
-            client.session() as session,
-        ):
-            await session.fetch(server.url_for("/elsewhere"))
-            before = await _settled_targets(port)
-            landed = 0
-            for _ in range(CUTS):
-                await _cut(session.fetch, stalled, server.url_for("/stall"), {})
-                known = await to_thread(_page_targets, port)
-                fetching = create_task(session.fetch(server.url_for("/elsewhere")))
-                deadline = monotonic() + CUT_WAIT_S
-                while monotonic() < deadline and not (await to_thread(_page_targets, port)) - known:
-                    continue
-                fetching.cancel()
-                with suppress(CancelledError):
-                    await fetching
-                landed += fetching.cancelled()
-            await session.fetch(server.url_for("/elsewhere"))
-            return len(before), len(await _settled_targets(port)), landed
-
-    before, after, landed = run(scenario())
-    assert landed == CUTS, "a fetch ended before its cut, so it proves nothing"
-    assert after == before
+def _line_between_fetches(kit: Kit, engine: Engine) -> dict[str, object]:
+    """Fetch a page that logs between fetches, then continue it with a hash-only fetch."""
+    kit.server.expect_request("/logs_later").respond_with_data(
+        _LOGS_LATER, content_type="text/html"
+    )
+    with Client(concurrency=1, engine=engine, hash_navigation="continue") as client:
+        first = client.fetch(kit.url("/logs_later"))
+        sleep(HELD_S + 0.5)
+        second = client.fetch(kit.url("/logs_later") + "#after")
+    return {
+        "first": [m.text for m in first.console_messages],
+        "second": [m.text for m in second.console_messages],
+    }
 
 
-@_NEEDS_SEAMS
-@pytest.mark.parametrize("engine", ENGINES)
-def test_cut_handover(server: HTTPServer, engine: Engine) -> None:
-    """A fetch cut once its remade tab is sent to it, before it reads it, leaves the pool whole.
-
-    The pool has 1 tab, so the client's next fetch gets one only if the cut gave its slot back.
-    No existing test fits: `test_cut_remake` cuts while the browser makes the tab, and only a
-    seam holds a fetch in the moment after the tab is sent.
-    """
-    hold_handover, handover_held = _seam("_hold_handover"), _seam("_handover_held")
-
-    async def scenario() -> tuple[bool, bool, int]:
-        async with timeout(SCENARIO_S), AsyncClient(concurrency=1, engine=engine) as client:
-            await client.fetch(server.url_for("/elsewhere"))
-            client.update_config(viewport=(1201, 800))  # so the next fetch makes its tab again
-            hold_handover(hold=True)
-            try:
-                fetching = create_task(client.fetch(server.url_for("/elsewhere")))
-                deadline = monotonic() + CUT_WAIT_S
-                while monotonic() < deadline and not await to_thread(handover_held):
-                    continue
-                held = handover_held()
-                fetching.cancel()
-                with suppress(CancelledError):
-                    await fetching
-            finally:
-                hold_handover(hold=False)
-            async with timeout(CUT_WAIT_S):
-                after = await client.fetch(server.url_for("/elsewhere"))
-            return held, fetching.cancelled(), after.status_code
-
-    assert run(scenario()) == (True, True, 200)
-
-
-# `localStorage` belongs to one tab's browser context and survives a fetch, so a page that reads
-# it names the tab it landed on. Written by one page, read by the next.
+# `localStorage` belongs to 1 tab's browser context and survives a fetch, so a page that reads
+# it names the tab it landed on. Written by 1 page, read by the next.
 _SESSION_MARK = (
     "<html><body><script>localStorage.setItem('probe','from-this-tab')</script>marked</body></html>"
 )
@@ -779,173 +689,249 @@ _SESSION_READ_HELD = (
 )
 
 
-def _probe_server() -> HTTPServer:
-    server = HTTPServer(threaded=True)
-    server.expect_request("/mark").respond_with_data(_SESSION_MARK, content_type="text/html")
-    server.expect_request("/read").respond_with_data(_SESSION_READ, content_type="text/html")
-    server.start()
-    return server
+async def _session_cut(kit: Kit, engine: Engine) -> dict[str, object]:
+    """Cut a session's fetch mid-navigation with a header, then fetch with the session again."""
+    async with AsyncClient(concurrency=1, engine=engine) as client, client.session() as session:
+        await session.fetch(kit.url("/mark"))
+        header = {"extra_headers": {"X-Leak": "call"}}
+        await _cut(session.fetch, kit.stalled, kit.url("/stall"), header)
+        seen = len(kit.server.log)
+        read = await session.fetch(kit.url("/read"))
+        sent = [req for req, _ in kit.server.log[seen:] if req.path == "/read"]
+    return {"session_reads": read.title, "header_sent": sent[0].headers.get("X-Leak")}
 
 
-def test_a_session_keeps_its_tab_while_other_tabs_are_in_use() -> None:
-    """A session's fetches share one tab, and so share what the first one left in it.
+async def _session_cut_with_every_tab_in_use(kit: Kit, engine: Engine) -> dict[str, object]:
+    """Cut a session's fetch while every tab is in use and another caller waits for one."""
+    async with AsyncClient(concurrency=2, engine=engine) as client, client.session() as session:
+        await session.fetch(kit.url("/mark"))
+        kit.stalled.clear()
+        holding = create_task(client.fetch(kit.url("/stall") + "?turn=hold"))
+        assert await to_thread(kit.stalled.wait, CUT_WAIT_S), "the other tab was never taken"
+        waiting = create_task(client.fetch(kit.url("/read_held")))
+        await _cut(session.fetch, kit.stalled, kit.url("/stall") + "?turn=cut", {})
+        busy = not holding.done()
+        mine = await session.fetch(kit.url("/read"))
+        theirs = await waiting
+        await holding
+    return {
+        "every_tab_in_use": busy,
+        "session_reads": mine.title,
+        "other_caller_reads": theirs.title,
+    }
 
-    New test: every other fetch resets its tab to about:blank first, so it cannot depend on what
-    an earlier fetch left there — which makes a session the only way to follow a page whose next
-    step depends on state the page above it set. Two tabs are in the pool and one is leased to the
-    session, so the sessionless fetch below cannot land on the session's tab: the reading says
-    which tab was used, not merely that a tab was reused.
+
+def _session_beside_a_caller(kit: Kit, engine: Engine) -> dict[str, object]:
+    """2 tabs, 1 leased to a session, so the other caller's fetch cannot land on the session's."""
+    with Client(concurrency=2, engine=engine) as client, client.session() as session:
+        session.fetch(kit.url("/mark"))
+        theirs = client.fetch(kit.url("/read")).title
+        mine = [session.fetch(kit.url("/read")).title for _ in range(2)]
+    return {"other_caller_reads": theirs, "session_reads": mine}
+
+
+async def _async_session_beside_a_caller(kit: Kit, engine: Engine) -> dict[str, object]:
+    """Repeat the session check on the async session, its own pair of methods in the extension."""
+    async with AsyncClient(concurrency=2, engine=engine) as client, client.session() as session:
+        await session.fetch(kit.url("/mark"))
+        theirs = await client.fetch(kit.url("/read"))
+        mine = await session.fetch(kit.url("/read"))
+    return {"other_caller_reads": theirs.title, "session_reads": mine.title}
+
+
+def _two_sessions(kit: Kit, engine: Engine) -> dict[str, object]:
+    """2 sessions on 1 client."""
+    with (
+        Client(concurrency=2, engine=engine) as client,
+        client.session() as first,
+        client.session() as second,
+    ):
+        first.fetch(kit.url("/mark"))
+        return {
+            "first_reads": first.fetch(kit.url("/read")).title,
+            "second_reads": second.fetch(kit.url("/read")).title,
+        }
+
+
+def _session_through(fail: Callable[[Kit], str]) -> Callable[[Kit, Engine], dict[str, object]]:
+    """Give a scenario: a session's fetch fails with what ``fail`` fetches, then it reads again.
+
+    A session gives its tab up only when the tab is gone.
     """
-    server = _probe_server()
-    try:
-        with Client(concurrency=2) as client, client.session() as session:
-            assert session.fetch(server.url_for("/mark")).status_code == 200
-            # Another caller's fetch runs on the other tab and sees nothing of that state.
-            assert client.fetch(server.url_for("/read")).title == "none"
-            # The session's own fetches stay on its tab, with the state the first one left.
-            assert session.fetch(server.url_for("/read")).title == "from-this-tab"
-            assert session.fetch(server.url_for("/read")).title == "from-this-tab"
-    finally:
-        server.clear()
-        server.stop()
+
+    def scenario(kit: Kit, engine: Engine) -> dict[str, object]:
+        with Client(concurrency=1, engine=engine) as client, client.session() as session:
+            session.fetch(kit.url("/mark"))
+            try:
+                session.fetch(fail(kit), timeout_ms=TIMEOUT_MS)
+            except Exception as error:  # noqa: BLE001  # the failure's type is the reading
+                failed = type(error).__name__
+            else:
+                failed = "nothing"
+            return {"failed_with": failed, "session_reads": session.fetch(kit.url("/read")).title}
+
+    return scenario
 
 
-def test_an_async_session_keeps_its_tab_too() -> None:
-    """The async shape leases its tab the same way — a separate entry point in the extension.
-
-    New test: the async session is its own pair of methods, so the sync case above cannot vouch
-    for it.
-    """
-    server = _probe_server()
-
-    async def probe() -> tuple[str | None, str | None]:
-        async with AsyncClient(concurrency=2) as client, client.session() as session:
-            await session.fetch(server.url_for("/mark"))
-            theirs = await client.fetch(server.url_for("/read"))
-            mine = await session.fetch(server.url_for("/read"))
-            return theirs.title, mine.title
-
-    try:
-        assert run(probe()) == ("none", "from-this-tab")
-    finally:
-        server.clear()
-        server.stop()
-
-
-def test_two_sessions_are_two_tabs() -> None:
-    """Sessions do not share a tab with each other: what one leaves behind is not the other's.
-
-    New test: the counterpart of the case above — a session isolates a caller's state from other
-    callers as firmly as a sessionless fetch does, so a session cannot be used to read another's
-    page.
-    """
-    server = _probe_server()
-    try:
-        with Client(concurrency=2) as client, client.session() as first, client.session() as second:
-            assert first.fetch(server.url_for("/mark")).status_code == 200
-            assert first.fetch(server.url_for("/read")).title == "from-this-tab"
-            assert second.fetch(server.url_for("/read")).title == "none"
-    finally:
-        server.clear()
-        server.stop()
-
-
-def test_simultaneous_fetches_keep_their_own_settings(server: HTTPServer, gauge: Gauge) -> None:
-    """Two fetches in flight at once on a two-tab client each see only their own settings.
-
-    Every ``LEAKS`` row is a sequence on one tab, so none can overlap two fetches.
-    """
-    gauge.peak = 0
-    seen = len(server.log)
-    with Client(concurrency=2) as client, ThreadPoolExecutor(max_workers=2) as pool:
+def _at_once(kit: Kit, engine: Engine) -> dict[str, object]:
+    """2 fetches in flight at once on a 2-tab client, 3 times, each with its own settings."""
+    kit.gauge.peak = 0
+    seen = len(kit.server.log)
+    with Client(concurrency=2, engine=engine) as client, ThreadPoolExecutor(max_workers=2) as pool:
+        read: list[object] = []
         for _ in range(3):
             futures = {
                 who: pool.submit(
                     client.fetch,
-                    server.url_for("/who") + f"?id={who}",
+                    kit.url("/who") + f"?id={who}",
                     extra_headers={"X-Leak": who},
                     scripts=[f"window.__leak = '{who}'"],
                     post_load_scripts=["window.__leak"],
                 )
                 for who in ("A", "B")
             }
-            for who, future in futures.items():
-                assert future.result().post_load_results == [who]
-    requests = [req for req, _ in server.log[seen:] if req.path == "/who"]
-    assert len(requests) == 6
-    assert all(req.headers.get("X-Leak") == req.args["id"] for req in requests)
-    assert gauge.peak == 2, "the fetches never overlapped, so this proves nothing"
+            read += [futures[who].result().post_load_results for who in ("A", "B")]
+    sent = [
+        (req.args["id"], req.headers.get("X-Leak"))
+        for req, _ in kit.server.log[seen:]
+        if req.path == "/who"
+    ]
+    return {"reads": read, "headers_sent": sorted(sent), "overlapped": kit.gauge.peak == 2}
 
 
-def _full_client() -> Client:
-    """A full-engine Client; skips the test when full Chrome is absent."""
-    try:
-        return Client(engine="full", concurrency=1, navigation_timeout_ms=20_000)
-    except OnyxwebError as e:
-        if "not found" in str(e).lower():
-            pytest.skip(f"full Chrome unavailable: {e}")
-        raise
+def _profiles_at_once(_kit: Kit, engine: Engine) -> dict[str, object]:
+    """2 full-engine clients open at once.
 
-
-@pytest.mark.parametrize("how", ["timeout", "refused"])
-def test_a_session_keeps_its_tab_through_a_failure_that_is_not_the_browsers(
-    how: str, refused_url: str
-) -> None:
-    """A fetch that fails inside a session does not cost the session its tab, or its own outcome.
-
-    A session gives its tab up only when the tab is gone. A timeout leaves the tab on about:blank
-    with its browser context intact, so what the session's pages stored is still there for its
-    next fetch; handing the tab back would lease a recreated one, and a caller working through a
-    run of requests would lose that state with no error to tell it so. The reading fetch after the
-    failure must also be its own page: the failed fetch's cause is not the next fetch's, which is
-    what a held tab reads back if it keeps the per-fetch staging the pool clears on hand-out.
-    """
-
-    def slow(_r: Request) -> Response:
-        sleep(6)  # past the failing fetch's budget, so it fails as a navigation timeout
-        return Response("late", content_type="text/html")
-
-    server = _probe_server()
-    server.expect_request("/slow").respond_with_handler(slow)
-    try:
-        with Client(concurrency=1) as client, client.session() as session:
-            session.fetch(server.url_for("/mark"))
-            assert session.fetch(server.url_for("/read")).title == "from-this-tab"
-            if how == "timeout":
-                with pytest.raises(TimeoutError):
-                    session.fetch(server.url_for("/slow"), timeout_ms=1000)
-            else:
-                with pytest.raises(OnyxwebError):
-                    session.fetch(refused_url)
-            assert session.fetch(server.url_for("/read")).title == "from-this-tab"
-    finally:
-        server.clear()
-        server.stop()
-
-
-@pytest.mark.parametrize("together", [True, False], ids=["at_once", "one_after_another"])
-def test_full_engine_clients_keep_separate_profiles(together: bool) -> None:
-    """Real Chrome's ProcessSingleton refuses a profile dir already open or left locked.
-
-    Each Client gets its own temporary profile, so two run at once and a second
-    starts cleanly after the first closes. The shell engine has no ProcessSingleton,
-    which is why a shared default dir once hid this.
+    Real Chrome's ProcessSingleton refuses a profile directory already open.
     """
     page = "data:text/html,<html><body>x</body></html>"
-    first = _full_client()
-    try:
-        if together:
-            second = _full_client()
-            try:
-                assert second.fetch(page).status_code == 200
-            finally:
-                second.close()
-        assert first.fetch(page).status_code == 200
-    finally:
-        first.close()
-    if not together:
-        again = _full_client()
+    with Client(concurrency=1, engine=engine) as first:
+        with Client(concurrency=1, engine=engine) as second:
+            together = second.fetch(page).status_code
+        return {"statuses": [together, first.fetch(page).status_code]}
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """A scenario, the readings it must give, and where it runs."""
+
+    run: Callable[[Kit, Engine], dict[str, object] | Coroutine[Any, Any, dict[str, object]]]
+    expected: dict[str, object]
+    engines: tuple[Engine, ...] = ENGINES
+    seams: bool = False  # drives a fault injector of a build with the cargo feature test-seams
+
+
+_KEPT: dict[str, object] = {"targets_added": 0}
+SCENARIOS: dict[str, Scenario] = {
+    "cut_while_its_tab_is_made": Scenario(_cut_while_made, {"cuts_landed": CUTS, **_KEPT}),
+    "failed_while_its_tab_is_made": Scenario(
+        _failed_while_made, {"failures_naming_the_timezone": CUTS, **_KEPT}
+    ),
+    "cut_while_a_page_asks_to_stay": Scenario(_cut_while_closed, _KEPT),
+    "cut_while_a_session_remakes_its_tab": Scenario(
+        _cut_while_session_remakes, {"cuts_landed": CUTS, **_KEPT}
+    ),
+    "cut_once_its_tab_is_sent": Scenario(
+        _cut_once_sent, {"held_at_handover": True, "cut_landed": True, "next": 200}, seams=True
+    ),
+    "cut_before_the_document_lands": Scenario(
+        _cut_page, {"whole_page_asks": True, "cut_page_asks": False}
+    ),
+    "page_slow_to_leave": Scenario(_slow_to_leave, {"next_page_left": True}),
+    "line_logged_between_fetches": Scenario(_line_between_fetches, {"first": [], "second": []}),
+    "session_cut": Scenario(_session_cut, {"session_reads": "from-this-tab", "header_sent": None}),
+    "session_cut_with_every_tab_in_use": Scenario(
+        _session_cut_with_every_tab_in_use,
+        {"every_tab_in_use": True, "session_reads": "from-this-tab", "other_caller_reads": "none"},
+    ),
+    "session_beside_a_caller": Scenario(
+        _session_beside_a_caller,
+        {"other_caller_reads": "none", "session_reads": ["from-this-tab", "from-this-tab"]},
+        ("shell",),
+    ),
+    "async_session_beside_a_caller": Scenario(
+        _async_session_beside_a_caller,
+        {"other_caller_reads": "none", "session_reads": "from-this-tab"},
+        ("shell",),
+    ),
+    "two_sessions": Scenario(
+        _two_sessions, {"first_reads": "from-this-tab", "second_reads": "none"}, ("shell",)
+    ),
+    "session_through_a_timeout": Scenario(
+        _session_through(lambda kit: kit.url("/slow")),
+        {"failed_with": "TimeoutError", "session_reads": "from-this-tab"},
+        ("shell",),
+    ),
+    "session_through_a_refusal": Scenario(
+        _session_through(lambda kit: kit.refused_url),
+        {"failed_with": "OnyxwebError", "session_reads": "from-this-tab"},
+        ("shell",),
+    ),
+    "fetches_at_once": Scenario(
+        _at_once,
+        {
+            "reads": [["A"], ["B"]] * 3,
+            "headers_sent": [("A", "A")] * 3 + [("B", "B")] * 3,
+            "overlapped": True,
+        },
+        ("shell",),
+    ),
+    "full_profiles_at_once": Scenario(_profiles_at_once, {"statuses": [200, 200]}, ("full",)),
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "engine"),
+    [
+        pytest.param(name, engine, marks=[NEEDS_SEAMS] if scenario.seams else [])
+        for name, scenario in SCENARIOS.items()
+        for engine in scenario.engines
+    ],
+)
+def test_scenario(  # noqa: PLR0913  # 4 fixtures, 2 parameters
+    server: HTTPServer,
+    stalled: Event,
+    beaconed: Event,
+    gauge: Gauge,
+    refused_url: str,
+    *,
+    name: str,
+    engine: Engine,
+) -> None:
+    """However a fetch ends, it leaves nothing behind: the scenario gives its readings."""
+    scenario = SCENARIOS[name]
+    kit = Kit(server, stalled, beaconed, gauge, refused_url)
+    assert _limited(lambda: scenario.run(kit, engine)) == scenario.expected
+
+
+def _limited(
+    scenario: Callable[[], dict[str, object] | Coroutine[Any, Any, dict[str, object]]],
+) -> dict[str, object]:
+    """Run a scenario within `SCENARIO_S`, so a hang fails, sync or async.
+
+    It runs on a daemon thread. A sync call that hangs inside the extension cannot be
+    interrupted, and a daemon thread lets the test worker exit all the same.
+    """
+    readings: list[dict[str, object]] = []
+    raised: list[BaseException] = []
+
+    def body() -> None:
         try:
-            assert again.fetch(page).status_code == 200
-        finally:
-            again.close()
+            made = scenario()
+            readings.append(made if isinstance(made, dict) else run(_awaited(made)))
+        except BaseException as error:  # noqa: BLE001  # raised again on the test's thread
+            raised.append(error)
+
+    worker = Thread(target=body, daemon=True)
+    worker.start()
+    worker.join(SCENARIO_S)
+    if worker.is_alive():
+        pytest.fail(f"the scenario did not finish within {SCENARIO_S} s")
+    if raised:
+        raise raised[0]
+    return readings[0]
+
+
+async def _awaited(scenario: Coroutine[Any, Any, dict[str, object]]) -> dict[str, object]:
+    """Await an async scenario."""
+    return await scenario

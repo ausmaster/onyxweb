@@ -1,0 +1,20 @@
+{
+ "code": 1,
+ "files": {},
+ "headers": {},
+ "installs": [],
+ "stderr": {
+  "commands": [
+   "page"
+  ],
+  "errors": [
+   "python -m onyxweb page text: error: argument bucket: invalid choice: 'nonsense' (choose from 'scripts', 'styles', 'iframes', 'comments', 'forms', 'meta', 'json_ld', 'links', 'images')"
+  ],
+  "options": [
+   "-h",
+   "-m"
+  ],
+  "program": "usage: python -m onyxweb page text"
+ },
+ "stdout": ""
+}

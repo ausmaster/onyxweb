@@ -1,0 +1,1 @@
+"refused: Error executing tool screenshot: 1 validation error for screenshotArguments\nformat\n  Input should be 'jpeg', 'png' or 'webp' [type=literal_error, input_value='gif', input_type=str]"

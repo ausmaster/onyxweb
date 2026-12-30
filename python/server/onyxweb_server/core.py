@@ -39,6 +39,7 @@ from onyxweb_server.egress import (
     Verdicts,
     is_public,
     resolve_host,
+    spelled,
 )
 
 if sys.platform != "win32":  # Windows has no open-file limit to read or raise
@@ -454,12 +455,14 @@ def check_url(url: str) -> None:
         one. `egress.EgressProxy` closes both, by checking every address the browser reaches.
     """
     parts = urlsplit(url)
+    # A refusal goes back to the caller, through HTTP or MCP: it names the URL without user:pass@.
+    shown = url.replace(parts.netloc, parts.netloc.rpartition("@")[2], 1)
     if parts.scheme not in ("http", "https"):
-        raise RefusedUrl(f"{url!r}: only http and https URLs are fetched; pass a public URL.")
+        raise RefusedUrl(f"{shown!r}: only http and https URLs are fetched; pass a public URL.")
     if not parts.hostname:
-        raise RefusedUrl(f"{url!r} has no host; pass a full URL such as https://example.com/.")
+        raise RefusedUrl(f"{shown!r} has no host; pass a full URL such as https://example.com/.")
     if parts.username is not None or parts.password is not None:
-        raise RefusedUrl(f"{url!r} carries credentials; remove user:pass@ from the URL.")
+        raise RefusedUrl(f"{shown!r} carries credentials; remove user:pass@ from the URL.")
     try:
         addresses = resolve_host(parts.hostname)
     except OSError as oe:
@@ -469,7 +472,7 @@ def check_url(url: str) -> None:
     for address in addresses:
         if not is_public(address):
             raise RefusedUrl(
-                f"{url!r} points at a private or internal address ({address}); "
+                f"{url!r} points at a private or internal address ({spelled(str(address))}); "
                 "only public addresses are fetched."
             )
 
@@ -616,7 +619,7 @@ class ClientPool:
             # Chrome skips a proxy for loopback and link-local unless told not to. A proxy
             # carries TCP only, so WebRTC's own UDP would go around it to any address a page
             # names: Chrome is told to send no UDP it cannot proxy, which is none. Full Chrome
-            # reads the first switch and the headless shell the second (measured); each
+            # reads the first switch and the headless shell the second; each
             # ignores the one it does not know.
             proxied = {
                 "proxy": self._egress.url,
@@ -913,7 +916,7 @@ class ServerCore:
         # A proxy the core builds follows its tabs; one the caller passes keeps its places.
         per_tab = egress is None
         if egress is None and config.egress and make_client is None:
-            # Never fewer places than a bare proxy has, which 0.1.3 gave at any tab count.
+            # Never fewer places than a bare proxy has.
             egress = EgressProxy(places=max(MAX_CONNECTIONS, PLACES_PER_TAB * config.concurrency))
         self._egress = egress if make_client is None else None
         if self._egress is not None:

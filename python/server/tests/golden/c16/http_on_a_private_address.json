@@ -1,0 +1,19 @@
+{
+ "code": 1,
+ "raised": [],
+ "started": [],
+ "stderr": {
+  "commands": [],
+  "errors": [
+   "onyxweb-server: error: --host 192.168.1.5 is not a loopback address, so a token is required; set ONYXWEB_SERVER_TOKEN, or bind 127.0.0.1 behind a reverse proxy."
+  ],
+  "options": [
+   "--host"
+  ],
+  "program": "usage: onyxweb-server",
+  "variables": [
+   "ONYXWEB_SERVER_TOKEN"
+  ]
+ },
+ "stdout": ""
+}

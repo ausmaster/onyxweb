@@ -1,0 +1,31 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {}
+   ],
+   "engine": "full",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": {
+    "final_url": "http://93.184.216.34/ok",
+    "keys": [
+     "anti_bot",
+     "final_url",
+     "main_text",
+     "onyxweb_page",
+     "status_code",
+     "title"
+    ]
+   },
+   "challenge": null,
+   "encoding": "zstd",
+   "status": 200,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

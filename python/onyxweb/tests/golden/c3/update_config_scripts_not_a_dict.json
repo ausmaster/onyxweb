@@ -1,0 +1,4 @@
+{
+ "message": "scripts must be dict or ScriptsConfig, got int",
+ "raised": "TypeError"
+}

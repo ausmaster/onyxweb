@@ -1,0 +1,16 @@
+{
+ "asked": [
+  [
+   "https://site0.test/",
+   {
+    "bypass_anti_bot": true
+   }
+  ]
+ ],
+ "blocks": [
+  "text"
+ ],
+ "built": [
+  "full"
+ ]
+}

@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for ScreenshotConfig\nextra_headers\n  Value error, extra_headers: cannot set 'Content-Length' — chromium computes Content-Length from the request body. [type=value_error, input_value={'Content-Length': 'v'}, input_type=dict]",
+ "raised": "ValidationError"
+}

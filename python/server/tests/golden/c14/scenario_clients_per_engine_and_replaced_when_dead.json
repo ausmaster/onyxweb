@@ -1,0 +1,34 @@
+{
+ "built": [
+  "shell",
+  "full",
+  "full"
+ ],
+ "closed": [
+  false,
+  true,
+  false
+ ],
+ "health": [
+  {},
+  {
+   "shell": true
+  },
+  {
+   "shell": true
+  },
+  {
+   "full": true,
+   "shell": true
+  },
+  {
+   "full": false,
+   "shell": true
+  },
+  {
+   "full": true,
+   "shell": true
+  }
+ ],
+ "restarts": 1
+}

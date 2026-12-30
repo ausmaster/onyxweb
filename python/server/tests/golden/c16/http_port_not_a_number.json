@@ -1,0 +1,18 @@
+{
+ "code": 1,
+ "raised": [],
+ "started": [],
+ "stderr": {
+  "commands": [],
+  "errors": [
+   "onyxweb-server http: error: argument --port: invalid int value: 'abc'"
+  ],
+  "options": [
+   "--host",
+   "--port"
+  ],
+  "program": "usage: onyxweb-server http",
+  "variables": []
+ },
+ "stdout": ""
+}

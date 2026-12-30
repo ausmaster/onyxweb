@@ -41,14 +41,27 @@ from typing import Any, Final, Literal, Protocol, cast, overload
 
 from pydantic import BaseModel as _BaseModel
 
-from onyxweb._logging import configure as _configure_logging, logger, set_log_level
+from onyxweb._logging import configure as _configure_logging
+from onyxweb._logging import logger, set_log_level
 from onyxweb._onyxweb import (
     ChromeExitedError as ChromeExitedError,
+)
+from onyxweb._onyxweb import (
     Client as _RustClient,
+)
+from onyxweb._onyxweb import (
     Dom as Dom,
+)
+from onyxweb._onyxweb import (
     Element as Element,
+)
+from onyxweb._onyxweb import (
     OnyxwebError as OnyxwebError,
+)
+from onyxweb._onyxweb import (
     QueueTimeoutError as QueueTimeoutError,
+)
+from onyxweb._onyxweb import (
     _error_kinds,
     _FetchOutput,
     _RenderOutput,
@@ -76,9 +89,17 @@ from onyxweb.config import (
 )
 from onyxweb.download import (
     CHROME_VERSION as CHROME_VERSION,
+)
+from onyxweb.download import (
     OnyxwebDownloadError as OnyxwebDownloadError,
+)
+from onyxweb.download import (
     aensure_chrome as aensure_chrome,
+)
+from onyxweb.download import (
     ensure_chrome as ensure_chrome,
+)
+from onyxweb.download import (
     find_chrome as find_chrome,
 )
 from onyxweb.records import (
@@ -189,8 +210,8 @@ class ConsoleMessage:
             ``"debug"`` / ``"trace"``.
         text: The rendered message body (chrome stringifies any non-string
             arguments before delivering the event).
-        timestamp: ``time.time()`` (seconds since epoch) at the moment the
-            event was captured by onyxweb.
+        timestamp: Seconds since the epoch, on Chrome's clock, when the page made
+            the call or threw the error. Messages are listed in this order.
     """
 
     type: Literal["log", "info", "warning", "error", "debug", "trace"]
@@ -217,15 +238,16 @@ class RedirectHop:
 class AntiBot:
     """A WAF / anti-bot measure encountered during the fetch.
 
-    ``RenderResult.anti_bot`` is ``None`` when nothing was detected. Detection
-    runs regardless of ``bypass_anti_bot`` — so this flags the WAF even if you
-    didn't try to get past it (useful recon signal on its own).
+    ``RenderResult.anti_bot`` is ``None`` when nothing was detected. A known
+    vendor or phrase is detected with ``bypass_anti_bot`` on or off. A check that
+    neither names is found only with it on, since it is known by giving way to the
+    page behind it.
 
     Attributes:
         vendor: Detected vendor — ``"akamai"`` / ``"cloudflare"`` /
             ``"datadome"`` / ``"perimeterx"`` / ``"imperva"`` / ``"aws"`` /
-            ``"kasada"`` / ``"google"`` / ``"recaptcha"`` / ``"hcaptcha"`` — or ``None`` for a
-            generic challenge with no identifiable vendor.
+            ``"kasada"`` / ``"google"`` / ``"anubis"`` / ``"altcha"`` / ``"recaptcha"`` /
+            ``"hcaptcha"`` — or ``None`` for a generic challenge with no identifiable vendor.
         kind: ``"challenge"`` (a JS interstitial or captcha gate) or ``"block"``
             (a hard 403/429/406). Interactive captchas are ``"challenge"`` with
             ``resolved=False`` — detected, but not auto-solvable.
@@ -1289,7 +1311,8 @@ class Client:
         """``True`` while Chrome runs; ``False`` once it has exited or ``close()`` was called.
 
         Asks the operating system, without a fetch. A Chrome that is frozen but still a
-        process counts as alive, so ``False`` always means it is gone.
+        process counts as alive, so ``False`` always means it is gone. A Chrome that died a
+        moment ago can still read ``True``, until the system reports its exit.
         """
         return self._rust.alive
 

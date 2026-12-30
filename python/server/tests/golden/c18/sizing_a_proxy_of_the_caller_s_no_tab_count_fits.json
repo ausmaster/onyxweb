@@ -1,0 +1,7 @@
+{
+ "error": "OpenFileLimit",
+ "log": [
+  "DEBUG 256 egress places: 800 open files needed, soft limit 400, hard limit 500"
+ ],
+ "message": "the egress proxy's 256 places need 800 open files, and this process may open 500 (RLIMIT_NOFILE); raise that limit."
+}

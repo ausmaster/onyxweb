@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for FetchConfig\nblock_urls\n  Value error, block_urls: '*/x.png' has no scheme, so Chrome can't parse it as a URLPattern; write it with one, e.g. \"*://*.doubleclick.net/*\". [type=value_error, input_value=['*/x.png'], input_type=list]",
+ "raised": "ValidationError"
+}

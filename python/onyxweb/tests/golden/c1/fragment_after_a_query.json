@@ -1,0 +1,38 @@
+[
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/?q=1",
+  "headers": {},
+  "html": "<html><head></head><body>x</body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/?q=1",
+    null
+   ]
+  ],
+  "status_code": 200
+ },
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/?q=1#abc",
+  "headers": {},
+  "html": "<html><head></head><body>x</body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/?q=1",
+    null
+   ],
+   [
+    "/?q=1",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

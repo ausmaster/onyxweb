@@ -18,15 +18,17 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use chromiumoxide::browser::BrowserConfigBuilder;
 use chromiumoxide::cdp::browser_protocol::browser::CloseParams;
 use chromiumoxide::error::CdpError;
-use chromiumoxide::{Browser, BrowserConfig};
+use chromiumoxide::{Browser, BrowserConfig, Handler};
 use futures::StreamExt;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::chrome;
 use crate::config::{
@@ -142,9 +144,8 @@ const LIST_SWITCHES: &[&str] = &[
 /// One launch's switches, each name once, in the order first given.
 ///
 /// chromiumoxide renders its arguments from a hash map, in no fixed order, and Chrome keeps the
-/// last of a repeated switch: a switch given twice took whichever value happened to land last,
-/// so a caller's `--lang` or `--user-agent` won on some launches and lost on others. Holding
-/// each name once makes a command line mean the same thing on every launch.
+/// last of a repeated switch. Holding each name once makes a command line mean the same thing
+/// on every launch.
 #[derive(Default)]
 struct Switches(Vec<(String, Vec<String>)>);
 
@@ -196,11 +197,6 @@ impl Switches {
 /// The switches the `chrome-headless-shell` engine has always launched with: chromiumoxide
 /// 0.9's defaults (Puppeteer's list). Held here rather than left to chromiumoxide so that a
 /// caller's own value for one replaces it instead of racing it.
-///
-/// The engine once also passed a list of its own, written with their leading `--`, so every one
-/// reached Chrome as `----x` and was ignored: that list never took effect, and every measurement
-/// of this engine was made without it. It is gone rather than switched on, which would have
-/// changed the engine under its own numbers.
 const SHELL_SWITCHES: &[&str] = &[
     "disable-background-networking",
     "enable-features=NetworkService,NetworkServiceInProcess",
@@ -582,8 +578,8 @@ async fn do_session_fetch_inner(
             let base_cfg = state.config.read().clone();
             let guard = slot.as_ref().expect("a tab was leased just above");
             // The tab is held across fetches, so the per-fetch staging the pool would clear
-            // when handing a tab out is cleared here, or the last fetch's `nav_error` would be
-            // read again as this fetch's own.
+            // when handing a tab out is cleared here, or the last fetch's status and redirects
+            // would be read again as this fetch's own.
             guard.start_fetch();
             let captured = capture_page(
                 guard,
@@ -794,6 +790,32 @@ async fn stop_chrome(state: &ClientState) {
     }
 }
 
+/// Drive Chrome's connection until it ends, and answer each ask once every event read before it
+/// is handed to its listeners.
+///
+/// chromiumoxide reads messages in batches. It tells a caller that its navigation is done before
+/// it hands that batch's events on, so the caller can run first. It hands on all it has read
+/// before it goes idle, so an ask is answered there.
+async fn drive(mut handler: Handler, mut asked: mpsc::UnboundedReceiver<oneshot::Sender<()>>) {
+    let mut waiting = Vec::new();
+    std::future::poll_fn(move |cx| {
+        while let Poll::Ready(Some(ask)) = asked.poll_recv(cx) {
+            waiting.push(ask);
+        }
+        #[cfg(feature = "test-seams")]
+        crate::seams::stall_driver();
+        // An error ends it: the browser reports errors on the next page op.
+        if handler.poll_next_unpin(cx).is_ready() {
+            return Poll::Ready(());
+        }
+        for ask in waiting.drain(..) {
+            let _ = ask.send(());
+        }
+        Poll::Pending
+    })
+    .await;
+}
+
 /// Append one batch item to `list`. A success appends the raw output; a failure
 /// appends the enriched exception INSTANCE (`.url` / `.kind`) — callers get a
 /// `list[result | Exception]`, never a silent stub. Shared by sync + async.
@@ -898,7 +920,7 @@ impl Client {
         let (browser, handler_task, pool) = py
             .detach(|| {
                 runtime.block_on(async {
-                    let (browser, mut handler) = tokio::time::timeout(
+                    let (browser, handler) = tokio::time::timeout(
                         Duration::from_millis(launch_ms),
                         Browser::launch(cfg),
                     )
@@ -907,16 +929,11 @@ impl Client {
                         OnyxError::Timeout(format!("chrome did not launch within {launch_ms}ms"))
                     })?
                     .map_err(|e| launch_error(e, sandbox))?;
-                    let task = tokio::spawn(async move {
-                        while let Some(res) = handler.next().await {
-                            if res.is_err() {
-                                // Handler ended — browser will report errors on the next page op.
-                                break;
-                            }
-                        }
-                    });
+                    let (asks, asked) = mpsc::unbounded_channel();
+                    let task = tokio::spawn(drive(handler, asked));
                     let browser = Arc::new(tokio::sync::RwLock::new(browser));
-                    let pool = PagePool::new(browser.clone(), concurrency, pool_config).await?;
+                    let pool =
+                        PagePool::new(browser.clone(), concurrency, pool_config, asks).await?;
                     Ok::<_, OnyxError>((browser, task, pool))
                 })
             })

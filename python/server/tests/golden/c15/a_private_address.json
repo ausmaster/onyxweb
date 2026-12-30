@@ -1,0 +1,19 @@
+{
+ "browsers": [],
+ "responses": [
+  {
+   "body": {
+    "error": {
+     "kind": "refused_url",
+     "message": "'http://127.0.0.1/' points at a private or internal address (127.0.0.1); only public addresses are fetched.",
+     "url": "http://127.0.0.1/"
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 400,
+   "type": "application/json"
+  }
+ ],
+ "then": 200
+}

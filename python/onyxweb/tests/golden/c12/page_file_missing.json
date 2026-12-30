@@ -1,0 +1,20 @@
+{
+ "code": 1,
+ "files": {},
+ "headers": {},
+ "installs": [],
+ "stderr": {
+  "commands": [
+   "page"
+  ],
+  "errors": [
+   "python -m onyxweb page: error: [Errno 2] No such file or directory: '{tmp}/missing.json'"
+  ],
+  "options": [
+   "-h",
+   "-m"
+  ],
+  "program": "usage: python -m onyxweb page"
+ },
+ "stdout": ""
+}

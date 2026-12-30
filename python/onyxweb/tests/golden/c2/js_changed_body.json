@@ -1,0 +1,29 @@
+{
+ "cookies": {},
+ "headers": {
+  "Connection": "close",
+  "Content-Length": "84",
+  "Content-Type": "text/html; charset=utf-8",
+  "Server": "{werkzeug}"
+ },
+ "metadata": {
+  "body_hashes": {
+   "md5": "d3c61aa035ee39df19e4bb83091bc412",
+   "mmh3": 2021533480,
+   "sha256": "d5f2d7a7a49dc1daef29e3ea0e12e1e55eb866abbebd2ae0d00f70ab32cb8430"
+  },
+  "cert_info": null,
+  "content_length": 109,
+  "final_url": "{base}/",
+  "mime_type": "text/html",
+  "protocol": "http/1.1",
+  "redirect_chain": [],
+  "remote_ip": "127.0.0.1",
+  "request_method": "GET",
+  "request_url": "{base}/",
+  "status_code": 200,
+  "status_text": "OK"
+ },
+ "set_cookie": [],
+ "text": "added"
+}

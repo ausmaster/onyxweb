@@ -1,0 +1,7 @@
+{
+ "code": 1,
+ "raised": [],
+ "started": [],
+ "stderr": "onyxweb-server: the egress proxy's 640 places need 1856 open files, and this process may open 1855 (RLIMIT_NOFILE); raise that limit, or lower ONYXWEB_SERVER_CONCURRENCY: each tab over 4 takes 160 open files, and each of the first 4 takes 32.",
+ "stdout": ""
+}

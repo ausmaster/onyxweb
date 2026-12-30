@@ -1,0 +1,15 @@
+{
+ "alive": false,
+ "closed": true,
+ "fetched": [
+  [
+   "http://example.test/page",
+   {}
+  ]
+ ],
+ "outcome": {
+  "message": "internal: Client is closed",
+  "raised": "OnyxwebError"
+ },
+ "sessions": []
+}

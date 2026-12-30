@@ -1,0 +1,123 @@
+{
+ "buckets": {
+  "comments": "Comments · empty",
+  "forms": "Forms · empty",
+  "iframes": "Iframes · empty",
+  "images": "Images · empty",
+  "json_ld": "JsonLd · empty",
+  "links": {
+   "records": [
+    {
+     "raw": "https://cdn.example.com/assets/bundles/2026.09.16/release-candidate/first-unique.js",
+     "text": "a",
+     "url": "https://cdn.example.com/assets/bundles/2026.09.16/release-candidate/first-unique.js"
+    },
+    {
+     "raw": "https://cdn.example.com/assets/bundles/2026.09.16/release-candidate/second-unique.js",
+     "text": "b",
+     "url": "https://cdn.example.com/assets/bundles/2026.09.16/release-candidate/second-unique.js"
+    }
+   ],
+   "reprs": [
+    "<Link 'https://cdn.example.com/assets/bundles/2' 'a'>",
+    "<Link 'https://cdn.example.com/assets/bundles/2' 'b'>"
+   ],
+   "table": [
+    "Links · 2",
+    "  #  preview",
+    "  0  https://cdn.example.com/…6/release-candidate/first-unique.js",
+    "  1  https://cdn.example.com/…/release-candidate/second-unique.js"
+   ]
+  },
+  "meta": "Meta · empty",
+  "scripts": "Scripts · empty",
+  "styles": "Styles · empty"
+ },
+ "characters": 238,
+ "fetched": "Loaded · empty",
+ "fields": {
+  "comments": [
+   "text"
+  ],
+  "forms": [
+   "url",
+   "raw",
+   "method",
+   "inputs"
+  ],
+  "iframes": [
+   "where",
+   "srcdoc",
+   "url",
+   "raw"
+  ],
+  "images": [
+   "url",
+   "raw",
+   "alt"
+  ],
+  "json_ld": [
+   "data"
+  ],
+  "links": [
+   "url",
+   "raw",
+   "text"
+  ],
+  "meta": [
+   "name",
+   "content"
+  ],
+  "scripts": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "type",
+   "attrs"
+  ],
+  "styles": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "media"
+  ]
+ },
+ "finds": {},
+ "main_text": "a",
+ "overview": [
+  "bucket    where          n      size",
+  "──────────────────────────────────────",
+  "scripts   inline         0       0 B",
+  "          external       0         —",
+  "styles    inline         0       0 B",
+  "          external       0         —",
+  "iframes   inline         0       0 B",
+  "          external       0         —",
+  "          blank          0         —",
+  "comments                 0       0 B",
+  "forms                    0         —",
+  "meta                     0         —",
+  "json_ld                  0       0 B",
+  "links                    2         —",
+  "images                   0         —",
+  "text                             2 B",
+  "──────────────────────────────────────",
+  "total                          238 B"
+ ],
+ "published": "None",
+ "repr": "<RenderResult 238 B · 0 scripts · 0 styles · 0 forms · 2 links · 2 B text · '{base}/page.html'>",
+ "searches": [],
+ "selectors": {},
+ "sides": {
+  "resources.links": [
+   "Links · 2",
+   "  #  preview",
+   "  0  https://cdn.example.com/…6/release-candidate/first-unique.js",
+   "  1  https://cdn.example.com/…/release-candidate/second-unique.js"
+  ]
+ },
+ "text": "ab",
+ "title": null
+}

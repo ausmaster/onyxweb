@@ -1,0 +1,1 @@
+"refused: Error executing tool fetch: extra_headers: cannot set 'Host' — chromium computes Host from the request URL; setExtraHTTPHeaders override is ignored."

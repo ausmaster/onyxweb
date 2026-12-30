@@ -1,0 +1,54 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {}
+   ],
+   "engine": "full",
+   "sessions": [
+    1
+   ]
+  }
+ ],
+ "responses": [
+  {
+   "body": {
+    "final_url": "http://93.184.216.34/ok",
+    "keys": [
+     "anti_bot",
+     "console_messages",
+     "elapsed_s",
+     "errors",
+     "final_url",
+     "headers",
+     "html",
+     "metadata",
+     "onyxweb_snapshot",
+     "post_load_results",
+     "status_code"
+    ],
+    "onyxweb_snapshot": 1,
+    "status_code": 0,
+    "url": null
+   },
+   "challenge": null,
+   "encoding": "zstd",
+   "status": 200,
+   "type": "application/json"
+  },
+  {
+   "body": {
+    "error": {
+     "kind": "refused_session",
+     "message": "1 sessions are open, the most this server keeps (ONYXWEB_SERVER_MAX_SESSIONS). Close one, or wait 120000 ms for an idle one to expire.",
+     "url": "http://93.184.216.34/ok"
+    }
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 503,
+   "type": "application/json"
+  }
+ ],
+ "then": null
+}

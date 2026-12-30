@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for FetchConfig\nhash_navigation\n  Input should be 'continue' or 'reload' [type=literal_error, input_value='sideways', input_type=str]",
+ "raised": "ValidationError"
+}

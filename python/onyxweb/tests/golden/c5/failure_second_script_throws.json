@@ -1,0 +1,11 @@
+{
+ "is": [
+  "OnyxwebError",
+  "RuntimeError"
+ ],
+ "kind": "post_load_script",
+ "message": "post_load_scripts[1]: the script threw Error: SECOND_THREW\n    at <anonymous>:1:7",
+ "status_code": null,
+ "type": "OnyxwebError",
+ "url": "{base}/ok"
+}

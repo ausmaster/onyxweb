@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for ClientConfig\nnetwork.extra_headers\n  Value error, extra_headers: cannot set 'Host' — chromium computes Host from the request URL; setExtraHTTPHeaders override is ignored. [type=value_error, input_value={'Host': 'v'}, input_type=dict]",
+ "raised": "ValidationError"
+}

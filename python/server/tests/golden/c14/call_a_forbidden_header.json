@@ -1,0 +1,22 @@
+{
+ "built": [],
+ "client_kwargs": null,
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {
+   "refused_option": 1
+  },
+  "retries": 0
+ },
+ "log": [
+  "fetch 93.184.216.34/ engine=full failed refused_option in {ms}"
+ ],
+ "outcome": {
+  "code": "refused_option",
+  "kind": null,
+  "message": "extra_headers: cannot set 'Cookie' — Cookie cannot be set via extra_headers — chromium silently drops it. onyxweb does not yet expose a cookie-setting API.",
+  "raised": "RefusedOption",
+  "url": null
+ },
+ "reached": []
+}

@@ -1,0 +1,183 @@
+{
+ "buckets": {
+  "comments": "Comments · empty",
+  "forms": "Forms · empty",
+  "iframes": "Iframes · empty",
+  "images": "Images · empty",
+  "json_ld": "JsonLd · empty",
+  "links": "Links · empty",
+  "meta": "Meta · empty",
+  "scripts": {
+   "records": [
+    {
+     "attrs": {
+      "src": "app.js"
+     },
+     "raw": "app.js",
+     "text": null,
+     "type": "",
+     "url": "{base}/app.js",
+     "where": "external"
+    },
+    {
+     "attrs": {
+      "src": "appXjs"
+     },
+     "raw": "appXjs",
+     "text": null,
+     "type": "",
+     "url": "{base}/appXjs",
+     "where": "external"
+    }
+   ],
+   "reprs": [
+    "<Script external '{base}/app.js'>",
+    "<Script external '{base}/appXjs'>"
+   ],
+   "table": [
+    "Scripts · 2 (0 inline, 2 external)",
+    "  #  where     preview",
+    "  0  external  {base}/app.js",
+    "  1  external  {base}/appXjs"
+   ]
+  },
+  "styles": "Styles · empty"
+ },
+ "characters": 99,
+ "fetched": {
+  "records": [
+   {
+    "kind": "script",
+    "raw": "app.js",
+    "url": "{base}/app.js"
+   },
+   {
+    "kind": "script",
+    "raw": "appXjs",
+    "url": "{base}/appXjs"
+   }
+  ],
+  "reprs": [
+   "<Resource script '{base}/app.js'>",
+   "<Resource script '{base}/appXjs'>"
+  ],
+  "table": [
+   "Loaded · 2",
+   "  #  kind      preview",
+   "  0  script    {base}/app.js",
+   "  1  script    {base}/appXjs"
+  ]
+ },
+ "fields": {
+  "comments": [
+   "text"
+  ],
+  "forms": [
+   "url",
+   "raw",
+   "method",
+   "inputs"
+  ],
+  "iframes": [
+   "where",
+   "srcdoc",
+   "url",
+   "raw"
+  ],
+  "images": [
+   "url",
+   "raw",
+   "alt"
+  ],
+  "json_ld": [
+   "data"
+  ],
+  "links": [
+   "url",
+   "raw",
+   "text"
+  ],
+  "meta": [
+   "name",
+   "content"
+  ],
+  "scripts": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "type",
+   "attrs"
+  ],
+  "styles": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "media"
+  ]
+ },
+ "finds": {},
+ "main_text": "",
+ "overview": [
+  "bucket    where          n      size",
+  "──────────────────────────────────────",
+  "scripts   inline         0       0 B",
+  "          external       2         —",
+  "styles    inline         0       0 B",
+  "          external       0         —",
+  "iframes   inline         0       0 B",
+  "          external       0         —",
+  "          blank          0         —",
+  "comments                 0       0 B",
+  "forms                    0         —",
+  "meta                     0         —",
+  "json_ld                  0       0 B",
+  "links                    0         —",
+  "images                   0         —",
+  "text                             0 B",
+  "──────────────────────────────────────",
+  "total                           99 B"
+ ],
+ "published": "None",
+ "repr": "<RenderResult 99 B · 2 scripts · 0 styles · 0 forms · 0 links · 0 B text · '{base}/page.html'>",
+ "searches": [
+  {
+   "across_the_page": [
+    "scripts"
+   ],
+   "matches": [
+    [
+     0,
+     "url",
+     23,
+     29,
+     "app.js",
+     [],
+     "<Match #0 url 'app.js'>"
+    ]
+   ],
+   "search": [
+    "scripts",
+    "app.js",
+    {}
+   ],
+   "table": [
+    "Scripts · 1 of 2 matching 'app.js'",
+    "  #  where     preview",
+    "  0  external  {base}/app.js"
+   ]
+  }
+ ],
+ "selectors": {},
+ "sides": {
+  "resources.scripts": [
+   "Scripts · 2 external",
+   "  #  preview",
+   "  0  {base}/app.js",
+   "  1  {base}/appXjs"
+  ]
+ },
+ "text": "",
+ "title": null
+}

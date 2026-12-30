@@ -1,0 +1,22 @@
+{
+ "built": [],
+ "client_kwargs": null,
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {
+   "refused_option": 1
+  },
+  "retries": 0
+ },
+ "log": [
+  "fetch 93.184.216.34/ engine=full failed refused_option in {ms}"
+ ],
+ "outcome": {
+  "code": "refused_option",
+  "kind": null,
+  "message": "wait_until must be 'load' or 'domcontentloaded', got 'idle'.",
+  "raised": "RefusedOption",
+  "url": null
+ },
+ "reached": []
+}

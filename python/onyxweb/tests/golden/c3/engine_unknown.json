@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for ChromeConfig\nengine\n  Input should be 'full' or 'shell' [type=literal_error, input_value='turbo', input_type=str]",
+ "raised": "ValidationError"
+}

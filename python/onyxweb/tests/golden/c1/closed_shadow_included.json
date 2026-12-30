@@ -1,0 +1,18 @@
+[
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<head></head><body><div id=\"host\"><template shadowrootmode=\"open\" shadowrootserializable=\"\"><span>closedMARKER</span></template></div><script>document.getElementById('host').attachShadow({mode:'closed'}).innerHTML='<span>'+'closed'+'MARKER'+'</span>';</script></body>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

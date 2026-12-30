@@ -1,0 +1,9 @@
+{
+ "dom_content_loaded": "interactive",
+ "isolated_dom": "ran",
+ "isolated_global": null,
+ "load": "complete",
+ "new_document": "ran",
+ "url_scoped_hit": "ran",
+ "url_scoped_miss": null
+}

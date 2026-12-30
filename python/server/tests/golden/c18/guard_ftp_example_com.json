@@ -1,0 +1,4 @@
+{
+ "message": "'ftp://example.com/': only http and https URLs are fetched; pass a public URL.",
+ "refused": "refused_url"
+}

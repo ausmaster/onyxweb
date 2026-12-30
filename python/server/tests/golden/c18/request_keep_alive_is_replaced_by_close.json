@@ -1,0 +1,15 @@
+{
+ "answer": "ok",
+ "dialled": [
+  [
+   "127.0.0.1",
+   "{port}"
+  ]
+ ],
+ "lookups": 1,
+ "marked": false,
+ "origin_saw": [
+  "GET /a/b?q=1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+ ],
+ "status": 200
+}

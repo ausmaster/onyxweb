@@ -1,0 +1,4 @@
+{
+ "message": "unknown ClientConfig kwarg: 'nonsense_key'; use one of: block_urls, bypass_anti_bot, capture_console_level, chrome_args, chrome_path, concurrency, device_scale_factor, disable_cache, download_bps, engine, extra_headers, geolocation, hash_navigation, headless, ignore_https_errors, include_iframes, include_shadow_dom, javascript_enabled, latency_ms, launch_timeout_ms, locale, mobile, navigation_timeout_ms, offline, prefers_color_scheme, proxy, proxy_bypass_list, queue_timeout_ms, sandbox, screenshot_timeout_ms, scripts, timezone, upload_bps, user_agent, user_agent_metadata, user_data_dir, viewport, wait_after_ms, wait_after_post_load_ms, wait_until",
+ "raised": "TypeError"
+}

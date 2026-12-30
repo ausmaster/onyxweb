@@ -1,0 +1,4 @@
+{
+ "message": "update_config() takes only keyword args",
+ "raised": "TypeError"
+}

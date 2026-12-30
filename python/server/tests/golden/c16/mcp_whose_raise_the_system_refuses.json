@@ -1,0 +1,7 @@
+{
+ "code": 1,
+ "raised": [],
+ "started": [],
+ "stderr": "onyxweb-server: the egress proxy's 640 places need 1856 open files, and the system refused to raise this process's limit (RLIMIT_NOFILE) from 1024 to 1856; raise the system's cap on open files per process, or lower ONYXWEB_SERVER_CONCURRENCY: each tab over 4 takes 160 open files, and each of the first 4 takes 32.\nonyxweb-server: the system said: the cap said no",
+ "stdout": ""
+}

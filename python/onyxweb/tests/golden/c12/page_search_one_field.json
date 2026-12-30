@@ -1,0 +1,8 @@
+{
+ "code": 0,
+ "files": {},
+ "headers": {},
+ "installs": [],
+ "stderr": "",
+ "stdout": "Scripts · 1 match in 1 of 1\n  #  where     match\n  0  external  http://127.0.0.1/deep/vendor.js\nStyles · 1 match in 1 of 1\n  #  where     match\n  0  external  http://127.0.0.1/deep/print.css\nLinks · 1 match in 1 of 1\n  #  match\n  0  http://127.0.0.1/deep/faq.html\n"
+}

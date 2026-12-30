@@ -1,0 +1,5 @@
+{
+ "final_url": "{base}/framed?src=https://this-host-does-not-exist-onyxweb.invalid/",
+ "status_code": 200,
+ "text": "MAIN"
+}

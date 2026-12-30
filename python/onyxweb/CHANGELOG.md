@@ -5,6 +5,68 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-29
+
+### Added
+- `.anti_bot` names 2 proof-of-work checks: `anubis` and `altcha`. Their pages came back as
+  ordinary ones with `anti_bot=None`, so a caller could store the check as the page.
+- `bypass_anti_bot` waits out a check that no rule names. A page that shows almost nothing and
+  runs script is watched for up to 8 s. The watch never takes more than half of the time the fetch
+  has left. When the page gives way to another at the same address, `.anti_bot` is a `challenge` with
+  `vendor=None`. An ordinary page that draws late is returned drawn, and a script's redirect is
+  followed, both with no verdict. A bare page that never moves costs 2 s.
+
+### Changed
+- When Chrome refuses an action with `on_error="abort"`, the error's `.kind` is
+  `action_failed`. That covers a selector that matches nothing, or an element that cannot take
+  the action. It was `cdp`, which names a fault of the browser. A transport fault during an
+  action stays `cdp`.
+- `ConsoleMessage.timestamp` is Chrome's own time for the call or the error. Before, it was
+  the time onyxweb received the message.
+- A selector given to an element's query is matched against the whole page, as a browser's
+  `querySelectorAll` does. `row.query("table td")` gives the row's cells; before, it gave
+  nothing. Only the element's descendants are returned, never the element itself.
+- An element keeps its page's parse in memory for as long as the element is held.
+
+### Fixed
+- A query on an element (`query`, `query_one`, `find`, `find_all`) reads the page's own parse.
+  Before, it parsed the element's markup again, away from its parent. A table's rows and
+  cells, `<head>` and `<body>` were then not found from an element above them.
+- A query on an element no longer returns an `<html>` element that the page does not hold.
+- Console messages are listed in the order the page made them. An uncaught error thrown
+  after console calls was sometimes listed before them, because each message was timed when
+  onyxweb received it.
+- The shell stealth presets' plugins patch threw a `TypeError` on every page. So
+  `navigator.plugins` stayed empty, and each result listed the error in `errors`.
+- A post-load script that throws fails with what it threw, as the console shows it:
+  `post_load_scripts[0]: the script threw Error: …`, then its stack. Before, the message
+  dumped Chrome's whole record of the throw, with an id that changed on every run.
+- `onyxweb.testing.FakeSession` works in `async with`, as `AsyncSession` does. Before,
+  `async with fake.session()` raised a `TypeError`.
+- A client's own init script also runs on the blank page a tab goes to between fetches. A line
+  it logged there could reach the next page's console. The tab now takes in every queued
+  console line before it clears them.
+- A navigation Chrome could not complete sometimes came back as Chrome's own error page, with
+  status 0, instead of raising. A refused connection then raised nothing. The failure is now
+  read from Chrome's answer to the navigation, so it always raises with its own kind.
+- A page with content of its own is no longer reported as an anti-bot challenge. Before, a page
+  that loaded Cloudflare's usual script came back as an unresolved challenge, with its full text
+  present. So did one that guarded a form with a captcha, or quoted a WAF's markup.
+- With `bypass_anti_bot`, the wait for a challenge ends when the page behind it is whole. A
+  page under 15 KB waited the full 20 s, though it was ready long before.
+- A captcha wall is reported as a challenge whatever its size in bytes. One that carried more
+  than 30 KB of script came back with `anti_bot=None`.
+- On full Chrome, an error status sent with no body sometimes failed as `cdp` with no status.
+  It fails as `http_status`, with the origin's status.
+- A console line logged near the end of a fetch could be missing from its result. A fetch now
+  takes in every queued line before it returns.
+- A fetch that continues its page with `hash_navigation="continue"` dropped the lines the page
+  logged before it without taking in the queued ones first. A line still queued could reach
+  its console. Every fetch now clears the console in 1 place, after taking in what is queued.
+- With `bypass_anti_bot`, a reCAPTCHA or hCaptcha challenge whose prompt sits in its
+  cross-origin frame was taken as a wall. It was reported after the 2 s a wall is given to
+  move. It is now reported as an interactive captcha at once.
+
 ## [0.3.3] - 2026-12-13
 
 ### Changed
@@ -223,7 +285,8 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 - `onyxweb --install` keeps the bundled wrapper.
 - A Chrome found only on `PATH` is resolved on Windows.
 
-[Unreleased]: https://github.com/ausmaster/onyxweb/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/ausmaster/onyxweb/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/ausmaster/onyxweb/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/ausmaster/onyxweb/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/ausmaster/onyxweb/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/ausmaster/onyxweb/compare/v0.3.0...v0.3.1

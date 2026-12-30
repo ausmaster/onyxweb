@@ -1,0 +1,300 @@
+{
+ "buckets": {
+  "comments": {
+   "records": [
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "REPEAT"
+    },
+    {
+     "text": "ONCE"
+    }
+   ],
+   "reprs": [
+    "<Comment 'REPEAT'>",
+    "<Comment 'REPEAT'>",
+    "<Comment 'REPEAT'>",
+    "<Comment 'REPEAT'>",
+    "<Comment 'REPEAT'>",
+    "<Comment 'REPEAT'>",
+    "<Comment 'REPEAT'>",
+    "<Comment 'REPEAT'>",
+    "<Comment 'REPEAT'>",
+    "<Comment 'REPEAT'>",
+    "<Comment 'REPEAT'>",
+    "<Comment 'REPEAT'>",
+    "<Comment 'REPEAT'>",
+    "<Comment 'REPEAT'>",
+    "<Comment 'REPEAT'>",
+    "<Comment 'ONCE'>"
+   ],
+   "table": [
+    "Comments · 16",
+    "  #     size     ×  preview",
+    "  0      6 B    15  REPEAT",
+    " 15      4 B        ONCE"
+   ]
+  },
+  "forms": "Forms · empty",
+  "iframes": "Iframes · empty",
+  "images": "Images · empty",
+  "json_ld": "JsonLd · empty",
+  "links": {
+   "records": [
+    {
+     "raw": "p0.html",
+     "text": "p0",
+     "url": "{base}/p0.html"
+    },
+    {
+     "raw": "p1.html",
+     "text": "p1",
+     "url": "{base}/p1.html"
+    },
+    {
+     "raw": "p2.html",
+     "text": "p2",
+     "url": "{base}/p2.html"
+    },
+    {
+     "raw": "p3.html",
+     "text": "p3",
+     "url": "{base}/p3.html"
+    },
+    {
+     "raw": "p4.html",
+     "text": "p4",
+     "url": "{base}/p4.html"
+    },
+    {
+     "raw": "p5.html",
+     "text": "p5",
+     "url": "{base}/p5.html"
+    },
+    {
+     "raw": "p6.html",
+     "text": "p6",
+     "url": "{base}/p6.html"
+    },
+    {
+     "raw": "p7.html",
+     "text": "p7",
+     "url": "{base}/p7.html"
+    },
+    {
+     "raw": "p8.html",
+     "text": "p8",
+     "url": "{base}/p8.html"
+    },
+    {
+     "raw": "p9.html",
+     "text": "p9",
+     "url": "{base}/p9.html"
+    },
+    {
+     "raw": "p10.html",
+     "text": "p10",
+     "url": "{base}/p10.html"
+    },
+    {
+     "raw": "p11.html",
+     "text": "p11",
+     "url": "{base}/p11.html"
+    },
+    {
+     "raw": "p12.html",
+     "text": "p12",
+     "url": "{base}/p12.html"
+    },
+    {
+     "raw": "p13.html",
+     "text": "p13",
+     "url": "{base}/p13.html"
+    },
+    {
+     "raw": "p14.html",
+     "text": "p14",
+     "url": "{base}/p14.html"
+    }
+   ],
+   "reprs": [
+    "<Link '{base}/p0.html' 'p0'>",
+    "<Link '{base}/p1.html' 'p1'>",
+    "<Link '{base}/p2.html' 'p2'>",
+    "<Link '{base}/p3.html' 'p3'>",
+    "<Link '{base}/p4.html' 'p4'>",
+    "<Link '{base}/p5.html' 'p5'>",
+    "<Link '{base}/p6.html' 'p6'>",
+    "<Link '{base}/p7.html' 'p7'>",
+    "<Link '{base}/p8.html' 'p8'>",
+    "<Link '{base}/p9.html' 'p9'>",
+    "<Link '{base}/p10.html' 'p10'>",
+    "<Link '{base}/p11.html' 'p11'>",
+    "<Link '{base}/p12.html' 'p12'>",
+    "<Link '{base}/p13.html' 'p13'>",
+    "<Link '{base}/p14.html' 'p14'>"
+   ],
+   "table": [
+    "Links · 15",
+    "  #  preview",
+    "  0  {base}/p0.html",
+    "  1  {base}/p1.html",
+    "  2  {base}/p2.html",
+    "  3  {base}/p3.html",
+    "  4  {base}/p4.html",
+    "  5  {base}/p5.html",
+    "  6  {base}/p6.html",
+    "  7  {base}/p7.html",
+    "  8  {base}/p8.html",
+    "  9  {base}/p9.html",
+    "… 5 more · [i] for one · .search(q) to filter"
+   ]
+  },
+  "meta": "Meta · empty",
+  "scripts": "Scripts · empty",
+  "styles": "Styles · empty"
+ },
+ "characters": 615,
+ "fetched": "Loaded · empty",
+ "fields": {
+  "comments": [
+   "text"
+  ],
+  "forms": [
+   "url",
+   "raw",
+   "method",
+   "inputs"
+  ],
+  "iframes": [
+   "where",
+   "srcdoc",
+   "url",
+   "raw"
+  ],
+  "images": [
+   "url",
+   "raw",
+   "alt"
+  ],
+  "json_ld": [
+   "data"
+  ],
+  "links": [
+   "url",
+   "raw",
+   "text"
+  ],
+  "meta": [
+   "name",
+   "content"
+  ],
+  "scripts": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "type",
+   "attrs"
+  ],
+  "styles": [
+   "where",
+   "text",
+   "url",
+   "raw",
+   "media"
+  ]
+ },
+ "finds": {},
+ "main_text": "p10",
+ "overview": [
+  "bucket    where          n      size",
+  "──────────────────────────────────────",
+  "scripts   inline         0       0 B",
+  "          external       0         —",
+  "styles    inline         0       0 B",
+  "          external       0         —",
+  "iframes   inline         0       0 B",
+  "          external       0         —",
+  "          blank          0         —",
+  "comments                16      94 B",
+  "forms                    0         —",
+  "meta                     0         —",
+  "json_ld                  0       0 B",
+  "links                   15         —",
+  "images                   0         —",
+  "text                            35 B",
+  "──────────────────────────────────────",
+  "total                          615 B"
+ ],
+ "published": "None",
+ "repr": "<RenderResult 615 B · 0 scripts · 0 styles · 0 forms · 15 links · 35 B text · '{base}/page.html'>",
+ "searches": [],
+ "selectors": {},
+ "sides": {
+  "content.comments": [
+   "Comments · 16",
+   "  #     size     ×  preview",
+   "  0      6 B    15  REPEAT",
+   " 15      4 B        ONCE"
+  ],
+  "resources.links": [
+   "Links · 15",
+   "  #  preview",
+   "  0  {base}/p0.html",
+   "  1  {base}/p1.html",
+   "  2  {base}/p2.html",
+   "  3  {base}/p3.html",
+   "  4  {base}/p4.html",
+   "  5  {base}/p5.html",
+   "  6  {base}/p6.html",
+   "  7  {base}/p7.html",
+   "  8  {base}/p8.html",
+   "  9  {base}/p9.html",
+   "… 5 more · [i] for one · .search(q) to filter"
+  ]
+ },
+ "text": "p0p1p2p3p4p5p6p7p8p9p10p11p12p13p14",
+ "title": null
+}

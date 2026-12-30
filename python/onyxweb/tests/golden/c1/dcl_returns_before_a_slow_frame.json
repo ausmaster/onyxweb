@@ -1,0 +1,38 @@
+[
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/warm",
+  "headers": {},
+  "html": "<html><head></head><body>x</body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/warm",
+    null
+   ]
+  ],
+  "status_code": 200
+ },
+ {
+  "console": [],
+  "errors": [],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body>main<iframe src=\"/slow\"></iframe></body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ],
+   [
+    "/warm",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

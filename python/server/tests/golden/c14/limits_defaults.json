@@ -1,0 +1,15 @@
+{
+ "limits": {
+  "concurrency": 4,
+  "egress": true,
+  "max_batch": 50,
+  "max_page_bytes": 20971520,
+  "max_pages": 50,
+  "max_sessions": 16,
+  "max_store_bytes": 268435456,
+  "max_timeout_ms": 60000,
+  "max_wait_ms": 30000,
+  "queue_ms": 10000,
+  "session_ttl_ms": 120000
+ }
+}

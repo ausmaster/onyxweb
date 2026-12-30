@@ -1,0 +1,31 @@
+{
+ "built": [],
+ "client_kwargs": null,
+ "counted": {
+  "egress_refusals": 0,
+  "failures": {
+   "refused_url": 2
+  },
+  "retries": 0
+ },
+ "log": [
+  "batch 2 urls engine=full ok in {ms} 0/2 ok"
+ ],
+ "outcome": [
+  {
+   "code": "refused_url",
+   "kind": null,
+   "message": "'http://127.0.0.1/a' points at a private or internal address (127.0.0.1); only public addresses are fetched.",
+   "raised": "RefusedUrl",
+   "url": null
+  },
+  {
+   "code": "refused_url",
+   "kind": null,
+   "message": "'file:///etc/passwd': only http and https URLs are fetched; pass a public URL.",
+   "raised": "RefusedUrl",
+   "url": null
+  }
+ ],
+ "reached": []
+}

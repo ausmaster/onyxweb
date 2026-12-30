@@ -1,0 +1,5 @@
+{
+ "final_url": "{base}/framed?src=/ok&csp=frame-src%20%27none%27",
+ "status_code": 200,
+ "text": "MAIN"
+}

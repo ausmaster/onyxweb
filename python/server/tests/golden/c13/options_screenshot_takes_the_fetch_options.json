@@ -1,0 +1,22 @@
+{
+ "asked": [
+  [
+   "https://site0.test/",
+   {
+    "extra_headers": {
+     "Authorization": "Bearer x"
+    },
+    "timeout_ms": 5000,
+    "wait_after_ms": 100,
+    "wait_until": "load"
+   }
+  ]
+ ],
+ "blocks": [
+  "text",
+  "image"
+ ],
+ "built": [
+  "shell"
+ ]
+}

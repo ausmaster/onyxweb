@@ -1,0 +1,51 @@
+{
+ "value": {
+  "bypass_anti_bot": true,
+  "network.user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36",
+  "network.user_agent_metadata": {
+   "architecture": "x86",
+   "bitness": "64",
+   "brands": [
+    {
+     "brand": "Google Chrome",
+     "version": "148"
+    },
+    {
+     "brand": "Chromium",
+     "version": "148"
+    },
+    {
+     "brand": "Not/A)Brand",
+     "version": "99"
+    }
+   ],
+   "form_factors": null,
+   "full_version_list": [
+    {
+     "brand": "Google Chrome",
+     "version": "148.0.7778.56"
+    },
+    {
+     "brand": "Chromium",
+     "version": "148.0.7778.56"
+    },
+    {
+     "brand": "Not/A)Brand",
+     "version": "99.0.0.0"
+    }
+   ],
+   "mobile": false,
+   "model": "",
+   "platform": "Linux",
+   "platform_version": "",
+   "wow64": false
+  },
+  "scripts.on_new_document": [
+   "/* navigator.webdriver — the most-checked automation tell (Akamai/PerimeterX/\n   DataDome/Cloudflare). Real Chrome reports `false` (enumerable, configurable),\n   not `undefined` — that's its own tell. A patched arrow getter is itself a tell\n   via .toString(), so route it (and toString itself) through a\n   Function.prototype.toString that reports [native code] for our functions. */\n(() => {\n  const orig = Function.prototype.toString;\n  const native = new WeakMap();\n  const proxy = new Proxy(orig, {\n    apply: (t, self, args) =>\n      native.has(self) ? native.get(self) : Reflect.apply(t, self, args),\n  });\n  native.set(proxy, orig.call(orig));\n  Object.defineProperty(Function.prototype, 'toString', {\n    value: proxy, configurable: true, writable: true,\n  });\n  const g = () => false;\n  native.set(g, orig.call(orig).replace('toString', 'get webdriver'));\n  Object.defineProperty(Navigator.prototype, 'webdriver', {\n    get: g, enumerable: true, configurable: true,\n  });\n})();\n",
+   "/* window.chrome — real desktop Chrome exposes a populated chrome.runtime\n   object (plus loadTimes, csi, app). chrome-headless-shell leaves most of\n   it unset; anti-bot scripts check for chrome.runtime.OnInstalledReason\n   or window.chrome.loadTimes as a tell. */\nif (!window.chrome || !window.chrome.runtime) {\n  window.chrome = window.chrome || {};\n  window.chrome.runtime = window.chrome.runtime || {\n    OnInstalledReason: { CHROME_UPDATE: 'chrome_update', INSTALL: 'install',\n      SHARED_MODULE_UPDATE: 'shared_module_update', UPDATE: 'update' },\n    OnRestartRequiredReason: { APP_UPDATE: 'app_update',\n      OS_UPDATE: 'os_update', PERIODIC: 'periodic' },\n    PlatformArch: { ARM: 'arm', ARM64: 'arm64', MIPS: 'mips',\n      MIPS64: 'mips64', X86_32: 'x86-32', X86_64: 'x86-64' },\n    PlatformNaclArch: { ARM: 'arm', MIPS: 'mips', MIPS64: 'mips64',\n      X86_32: 'x86-32', X86_64: 'x86-64' },\n    PlatformOs: { ANDROID: 'android', CROS: 'cros', LINUX: 'linux',\n      MAC: 'mac', OPENBSD: 'openbsd', WIN: 'win' },\n    RequestUpdateCheckStatus: { NO_UPDATE: 'no_update',\n      THROTTLED: 'throttled', UPDATE_AVAILABLE: 'update_available' },\n  };\n  window.chrome.loadTimes = function() { return {}; };\n  window.chrome.csi = function() { return {}; };\n  window.chrome.app = { isInstalled: false };\n}\n",
+   "/* navigator.plugins — headless Chrome exposes an empty PluginArray; real\n   desktop Chrome exposes ~5 built-in PDF-viewer entries. Anti-bot scripts\n   flag navigator.plugins.length === 0 as a headless indicator. */\n(() => {\n  const makePlugin = (name, filename, desc) => {\n    const mt = { type: 'application/pdf', suffixes: 'pdf', description: '' };\n    const plugin = { name, filename, description: desc, length: 1, 0: mt };\n    return plugin;\n  };\n  const plugins = [\n    makePlugin('PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),\n    makePlugin('Chrome PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),\n    makePlugin('Chromium PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),\n    makePlugin('Microsoft Edge PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),\n    makePlugin('WebKit built-in PDF', 'internal-pdf-viewer', 'Portable Document Format'),\n  ];\n  Object.defineProperty(navigator, 'plugins', { get: () => plugins, configurable: true });\n})();\n",
+   "/* navigator.permissions.query — headless Chrome returns state='denied' for\n   'notifications'; real Chrome returns state='default' unless the user has\n   explicitly granted or blocked. Anti-bot scripts compare the two. */\n(() => {\n  if (!window.navigator.permissions || !window.navigator.permissions.query) return;\n  const origQuery = window.navigator.permissions.query.bind(window.navigator.permissions);\n  window.navigator.permissions.query = (parameters) => (\n    parameters && parameters.name === 'notifications'\n      ? Promise.resolve({\n          state: typeof Notification !== 'undefined' ? Notification.permission : 'default',\n          name: 'notifications',\n          onchange: null,\n        })\n      : origQuery(parameters)\n  );\n})();\n",
+   "/* navigator.hardwareConcurrency / navigator.deviceMemory — CI/container\n   environments commonly show 2/4 (suspiciously low). We report 8/8 to\n   match typical desktop hardware. */\nObject.defineProperty(navigator, 'hardwareConcurrency', {\n  get: () => 8, configurable: true,\n});\nObject.defineProperty(navigator, 'deviceMemory', {\n  get: () => 8, configurable: true,\n});\n"
+  ]
+ }
+}

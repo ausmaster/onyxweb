@@ -1,0 +1,27 @@
+[
+ {
+  "console": [
+   [
+    "error",
+    "SUBMITTED_PAYLOAD"
+   ]
+  ],
+  "errors": [
+   "SUBMITTED_PAYLOAD"
+  ],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body><form onsubmit=\"console.error('SUBMITTED_' + this.q.value); return false\"><input name=\"q\"><button type=\"submit\">Go</button></form></body></html>",
+  "post_load_results": [
+   null
+  ],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

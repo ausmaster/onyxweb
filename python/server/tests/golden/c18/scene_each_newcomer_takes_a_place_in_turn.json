@@ -1,0 +1,9 @@
+[
+ "first answered: HTTP/1.1 200 Connection Established",
+ "second answered: HTTP/1.1 200 Connection Established",
+ "third answered: HTTP/1.1 200 Connection Established",
+ "first rest: b''",
+ "second rest: b''",
+ "third echoes: b'ping'",
+ "held 1, waiting 0, evicted 2, turned away 0, refused 0, dialled 3, floor 0.3 s"
+]

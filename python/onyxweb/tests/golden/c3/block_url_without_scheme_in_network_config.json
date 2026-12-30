@@ -1,0 +1,4 @@
+{
+ "message": "1 validation error for NetworkConfig\nblock_urls\n  Value error, block_urls: '*doubleclick*' has no scheme, so Chrome can't parse it as a URLPattern; write it with one, e.g. \"*://*.doubleclick.net/*\". [type=value_error, input_value=['*doubleclick*'], input_type=list]",
+ "raised": "ValidationError"
+}

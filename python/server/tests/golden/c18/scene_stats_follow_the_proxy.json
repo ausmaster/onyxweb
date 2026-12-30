@@ -1,0 +1,14 @@
+[
+ "stats: places 2, held 0, waiting 0, evictions 0, turned_away 0",
+ "silent answered: HTTP/1.1 200 Connection Established",
+ "busy answered: HTTP/1.1 200 Connection Established",
+ "stats: places 2, held 2, waiting 0, evictions 0, turned_away 0",
+ "busy echoes: b'ping'",
+ "newcomer answered: HTTP/1.1 200 Connection Established",
+ "silent rest: b''",
+ "stats: places 2, held 2, waiting 0, evictions 1, turned_away 0",
+ "stats: places 2, held 2, waiting 1, evictions 1, turned_away 0",
+ "waiting answered: HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 163\r\nX-Onyxweb-Egress: full\r\nConnection: close",
+ "stats: places 2, held 2, waiting 0, evictions 1, turned_away 1",
+ "newcomer echoes: b'ping'"
+]

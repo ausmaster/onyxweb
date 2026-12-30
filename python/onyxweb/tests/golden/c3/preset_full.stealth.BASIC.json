@@ -1,0 +1,6 @@
+{
+ "value": {
+  "bypass_anti_bot": true,
+  "chrome.engine": "full"
+ }
+}

@@ -1,0 +1,55 @@
+{
+ "asked": [
+  [
+   "https://site0.test/",
+   {
+    "block_urls": [
+     "*://*.ads.test/*"
+    ],
+    "bypass_anti_bot": true,
+    "extra_headers": {
+     "Authorization": "Bearer x"
+    },
+    "timeout_ms": 5000,
+    "wait_after_ms": 100,
+    "wait_until": "load"
+   }
+  ],
+  [
+   "https://site1.test/",
+   {
+    "block_urls": [
+     "*://*.ads.test/*"
+    ],
+    "bypass_anti_bot": true,
+    "extra_headers": {
+     "Authorization": "Bearer x"
+    },
+    "timeout_ms": 5000,
+    "wait_after_ms": 100,
+    "wait_until": "load"
+   }
+  ],
+  [
+   "https://site2.test/",
+   {
+    "block_urls": [
+     "*://*.ads.test/*"
+    ],
+    "bypass_anti_bot": true,
+    "extra_headers": {
+     "Authorization": "Bearer x"
+    },
+    "timeout_ms": 5000,
+    "wait_after_ms": 100,
+    "wait_until": "load"
+   }
+  ]
+ ],
+ "blocks": [
+  "text"
+ ],
+ "built": [
+  "shell"
+ ]
+}

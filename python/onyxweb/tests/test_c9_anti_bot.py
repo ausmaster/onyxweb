@@ -7,28 +7,31 @@ Two tables. ``VERDICTS`` pins detection: each row serves one response, and
 dropping the tab's anti-bot cookies and retrying once, or wait out a challenge
 until the real page arrives.
 
-Leaky markers — a CAPTCHA widget, Cloudflare's beacon, Imperva's resource
-script — count only on a small stub, never on a full page. Every row declares
-which side of that gate its body sits on, and the table checks it, so a fixture
-that drifts across the gate fails as a fixture error instead of passing for the
-wrong reason.
+A marker counts only on a page with no content of its own: little text, and few links
+into its own site. A page that quotes a marker, or protects a form with a widget, has
+content. The page's size in bytes says nothing, since a check can carry 60 KB of script.
+Every row declares whether its page has content, and the table checks that. So a fixture
+that drifts fails as a fixture error, and never passes for the wrong reason.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from time import perf_counter
+from time import perf_counter, sleep
 from typing import Any
 
 import pytest
-from conftest import reloaded
+from conftest import NEEDS_SEAMS, reloaded, seam
 from onyxweb import AntiBot, Client, RenderResult
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
 
-STUB_MAX_BYTES = 30_720  # mirrors CHALLENGE_STUB_MAX_BYTES in src/engine.rs
+CONTENT_MIN_CHARS = 2_000  # mirrors CONTENT_MIN_CHARS in src/dom.rs
+OWN_LINKS_MAX = 3  # mirrors OWN_LINKS_MAX in src/dom.rs
 CHALLENGE_MAX_WAIT_S = 20.0  # mirrors CHALLENGE_MAX_WAIT_MS in src/engine.rs
+WALL_S = 2.0  # mirrors WALL_PROBE_TIMEOUT in src/engine.rs
+AT_ONCE_S = 1.5  # a verdict given at once, inside the time a wall is given to move
 
 
 @dataclass(frozen=True)
@@ -38,7 +41,7 @@ class Served:
     body: str
     status: int = 200
     headers: tuple[tuple[str, str], ...] = ()
-    full: bool = False  # body is past the stub gate
+    full: bool = False  # the page has content of its own
 
 
 def _stub(inner: str) -> str:
@@ -47,14 +50,41 @@ def _stub(inner: str) -> str:
 
 
 def _full(inner: str) -> Served:
-    """A rendered page well past the stub gate, carrying ``inner``."""
+    """Serve ``inner`` on a page with much text of its own."""
     return Served(f"<html><body>{inner}{'<p>page content row</p>' * 2000}</body></html>", full=True)
+
+
+def _linked(inner: str) -> Served:
+    """Serve ``inner`` on a page with little text and a menu into its own site."""
+    menu = "".join(f'<a href="/section/{n}">Section</a>' for n in range(OWN_LINKS_MAX + 1))
+    return Served(_stub(menu + inner), full=True)
+
+
+# Links a check can carry: to other hosts, and to places in the check itself.
+_LINKS_AWAY = "".join(
+    f'<a href="https://example.com/{n}">About</a><a href="#part-{n}">Part</a>'
+    for n in range(OWN_LINKS_MAX + 1)
+)
+
+
+def _heavy(inner: str) -> Served:
+    """Serve ``inner`` on a page of 60 KB of script that shows nothing of its own."""
+    return Served(_stub(f"{inner}<script>var pad='{'x' * 60_000}';</script>"))
 
 
 _TURNSTILE = (
     "<html><body><div class='cf-turnstile'>"
     "<input name='cf-turnstile-response' type='hidden'{value}></div>{rest}</body></html>"
 )
+
+
+def _altcha_form(fields: str = "") -> str:
+    """Guard a form that asks for ``fields`` with an ALTCHA widget, as the widget draws itself."""
+    return (
+        f'<form method="post" action="/verify">{fields}<altcha-widget challenge="/challenge">'
+        '<input type="checkbox" required><label>I am not a robot</label></altcha-widget>'
+        '<input type="hidden" name="altcha"></form>'
+    )
 
 
 def _held_gate(label: str = "Continue", opens_after_ms: int = 0, leads_to: str = "") -> str:
@@ -87,9 +117,7 @@ def _block(vendor: str | None) -> AntiBot:
 
 
 # Row -> (response served, verdict expected, premise the capture must meet or None).
-VERDICTS: dict[
-    str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool] | None]
-] = {
+VERDICTS: dict[str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool] | None]] = {
     # --- no signal ---------------------------------------------------------
     "clean": (Served("<html><body>hello world</body></html>"), None, None),
     "plain_403": (Served("<html><body>forbidden</body></html>", status=403), None, None),
@@ -134,7 +162,31 @@ VERDICTS: dict[
         None,
         None,
     ),
+    # --- a page that quotes markers has content of its own -----------------------
+    "quoted_markers_full": (
+        _full(
+            "<h1>Awesome WAF</h1><p>Imperva says <code>Incapsula incident ID</code>, Akamai "
+            "<code>sec-if-cpt-container</code>, Cloudflare <code>window._cf_chl_opt</code>.</p>"
+            "<p>AWS sets <code>gokuProps</code> and loads <code>token.awswaf.com</code>.</p>"
+        ),
+        None,
+        None,
+    ),
+    "recaptcha_form_linked": (
+        _linked(
+            '<form><input name="email"><div class="g-recaptcha" data-sitekey="x"></div></form>'
+        ),
+        None,
+        None,
+    ),
+    "challenge_phrase_linked": (_linked("<p>Just a moment, the list is loading</p>"), None, None),
     # --- markers that ship on ordinary small pages are not a gate ---------------
+    # Cloudflare adds its beacon to every page of a zone, whatever the page holds.
+    "cloudflare_beacon_alone": (
+        Served(_stub('<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>')),
+        None,
+        None,
+    ),
     # reCAPTCHA v3 is scoreless and invisible; its badge sits on login pages.
     "recaptcha_v3_badge": (
         Served(
@@ -163,6 +215,18 @@ VERDICTS: dict[
     "verifying_phrase_alone": (Served(_stub("<p>Verifying your request</p>")), None, None),
     # `akam/13` loads on every Akamai-fronted page, challenged or not.
     "akamai_sensor_alone": (Served(_stub("<script src='/akam/13/abc123'></script>")), None, None),
+    "anubis_markup_quoted": (
+        Served(_stub('<pre>&lt;script id="anubis_challenge" type="application/json"&gt;</pre>')),
+        None,
+        None,
+    ),
+    # A form that asks for more than its widget is a form the widget guards.
+    "altcha_contact_form": (Served(_stub(_altcha_form('<input name="email">'))), None, None),
+    "altcha_comment_form": (
+        Served(_stub(_altcha_form("<textarea name='comment'></textarea>"))),
+        None,
+        None,
+    ),
     # --- challenges --------------------------------------------------------
     "cloudflare_stub": (
         Served(
@@ -189,6 +253,17 @@ VERDICTS: dict[
     "akamai_interstitial_stub": (
         Served('<html><body><div id="sec-if-cpt-container"></div></body></html>'),
         _challenge("akamai"),
+        None,
+    ),
+    "akamai_interstitial_heavy": (
+        _heavy('<div id="sec-if-cpt-container"></div>'),
+        _challenge("akamai"),
+        None,
+    ),
+    # A challenge phrase on a stub is a challenge, and names no vendor.
+    "challenge_phrase_stub": (
+        Served(_stub("<p>Checking if the site connection is secure</p>")),
+        AntiBot(vendor=None, kind="challenge", resolved=False),
         None,
     ),
     "akamai_sensor_with_cosignal": (
@@ -219,6 +294,16 @@ VERDICTS: dict[
         _challenge("recaptcha"),
         None,
     ),
+    "recaptcha_checkbox_heavy": (
+        _heavy(
+            "<p>One more step. Please complete the security check.</p>"
+            f"{_LINKS_AWAY}"
+            "<iframe src='https://www.google.com/recaptcha/api2/anchor?k=x'></iframe>"
+            "<div id='g-recaptcha'></div>"
+        ),
+        _challenge("recaptcha"),
+        None,
+    ),
     "hcaptcha_stub": (
         Served(
             "<html><head><title>Verify</title></head><body>"
@@ -233,7 +318,7 @@ VERDICTS: dict[
         None,
     ),
     "perimeterx_press_and_hold_ampersand": (
-        Served(_stub("<p>Press & Hold to confirm you are human</p>")),
+        Served(_stub("<script>var say = 'Press & Hold to confirm you are human';</script>")),
         _challenge("perimeterx"),
         None,
     ),
@@ -242,15 +327,30 @@ VERDICTS: dict[
         _challenge("perimeterx"),
         None,
     ),
+    # A site can reword or translate the check, so it is known by the data its script reads.
+    "anubis_check": (
+        Served(
+            "<html><head><title>Kollar att du inte är en bot</title>"
+            '<script id="anubis_version" type="application/json">"v1.27.0"</script>'
+            '<script id="anubis_challenge" type="application/json">{"rules":{}}</script></head>'
+            "<body><p>Vi kollar att du inte är en bot</p></body></html>",
+            status=202,
+        ),
+        _challenge("anubis"),
+        None,
+    ),
+    # The gate sits inside the site's own menu, so the page has links and still asks for nothing
+    # but the check.
+    "altcha_gate_linked": (_linked(_altcha_form()), _challenge("altcha"), None),
     # Kasada serves 200 shells too, not only 403/429.
     "kasada_body_marker": (
         Served(_stub("<script src='/ips.js'></script><script>window._kpsdk=1</script>")),
         _challenge("kasada"),
         None,
     ),
-    # The AWS envelope with its live loader is an active challenge at any size.
-    "aws_loader_full": (
-        _full(
+    # The AWS envelope with its live loader is an active challenge.
+    "aws_loader_heavy": (
+        _heavy(
             "<script>window.gokuProps={};</script>"
             "<script src='https://token.awswaf.com/x/challenge.js'></script>"
         ),
@@ -303,8 +403,8 @@ VERDICTS: dict[
         _challenge("google"),
         None,
     ),
-    # The real one is about 88 KB: well past the stub gate, so its size must not excuse it.
-    "google_waiting_room_full": (_full(_held_gate()), _challenge("google"), None),
+    # The real one is about 88 KB, so its size must not excuse it.
+    "google_waiting_room_heavy": (_heavy(_held_gate()), _challenge("google"), None),
     # --- header and status signals ----------------------------------------------
     # `cf-mitigated: challenge` marks a challenge on a 403 even with no body markers.
     "cloudflare_cf_mitigated_header": (
@@ -371,6 +471,24 @@ VERDICTS: dict[
         _block("kasada"),
         None,
     ),
+    # A vendor's own header on a refusal names that vendor.
+    "datadome_header_403": (
+        Served("<html><body>blocked</body></html>", status=403, headers=(("x-datadome", "1"),)),
+        _block("datadome"),
+        None,
+    ),
+    # Imperva's servers still answer as Incapsula.
+    "incapsula_server_403": (
+        Served("<html><body>no</body></html>", status=403, headers=(("Server", "Incapsula"),)),
+        _block("imperva"),
+        None,
+    ),
+    # Kasada's header on a 200 is its challenge shell, not a block.
+    "kasada_header_200": (
+        Served("<html><body></body></html>", headers=(("x-kpsdk-ct", "01HZ"),)),
+        _challenge("kasada"),
+        None,
+    ),
     # Fastly / Signal Sciences block with 406, not 403/429.
     "fastly_406_signature": (
         Served("<title>Access Denied</title>", status=406),
@@ -390,9 +508,6 @@ def client() -> Iterator[Client]:
 def test_verdict(client: Client, httpserver: HTTPServer, row: str) -> None:
     """Each response maps to its verdict; detection runs with bypass off."""
     served, expected, premise = VERDICTS[row]
-    assert (len(served.body.encode()) > STUB_MAX_BYTES) == served.full, (
-        "fixture sits on the wrong side of the stub gate"
-    )
     httpserver.expect_request(f"/{row}").respond_with_response(
         Response(
             served.body,
@@ -403,6 +518,10 @@ def test_verdict(client: Client, httpserver: HTTPServer, row: str) -> None:
     )
     r = client.fetch(httpserver.url_for(f"/{row}"))
     assert r.status_code == served.status
+    own = {a.attr("href") for a in r.dom.query('a[href^="/"]')}
+    assert (len(r.text) >= CONTENT_MIN_CHARS or len(own) > OWN_LINKS_MAX) == served.full, (
+        "fixture sits on the wrong side of the content gate"
+    )
     if premise is not None:
         assert premise(r), "the capture doesn't meet the row's premise"
     assert r.anti_bot == expected
@@ -456,32 +575,109 @@ def _plain_403() -> Site:
     return site
 
 
-def _challenge_then_real() -> Site:
-    """An Akamai interstitial that sets `solved` and reloads into a 20 KB real page.
+def _late_page() -> Iterator[str]:
+    """Serve a page that arrives thin, as a challenge's reload does, and stays so for 1.5 s.
 
-    20 KB sits between the resolved-page floor (15 KB) and the stub gate (30 KB).
+    It then grows for 0.6 s, longer than 1 poll, and only then says it is whole.
     """
+    yield (
+        "<html><head><title>Real Page</title></head><body><div id='main'></div>"
+        "<script>setTimeout(function(){var m=document.getElementById('main');"
+        "m.textContent='x'.repeat(20000);var n=0;var t=setInterval(function(){"
+        "m.insertAdjacentHTML('beforeend','<p>row</p>');n+=1;if(n===6){"
+        "clearInterval(t);m.insertAdjacentHTML('beforeend','<p>'+'whole'+' page</p>');}"
+        "},100);},1500);</script></body></html>"
+    )
+
+
+def _slow_page() -> Iterator[str]:
+    """Serve a title at once, and the page under it later than a wall is given to move."""
+    yield "<html><head><title>Real Page</title></head><body>"
+    sleep(WALL_S + 1)
+    yield "<p>whole page</p></body></html>"
+
+
+def _small_page() -> Iterator[str]:
+    """Serve a page of 6 KB that has content of its own."""
+    yield f"<html><body>{'<p>help row</p>' * 400}<p>whole page</p></body></html>"
+
+
+def _bare_page() -> Iterator[str]:
+    """Serve a page that shows only a line."""
+    yield "<html><body><p>whole page</p></body></html>"
+
+
+_AKAMAI = '<div id="sec-if-cpt-container"></div>'
+
+
+def _challenge_then(real: Callable[[], Iterator[str]], shows: str = _AKAMAI) -> Site:
+    """Serve a challenge that ``shows`` a marker, sets `solved` and reloads into ``real``."""
     site = Site(handler=lambda _r: Response())
 
     def handler(request: Request) -> Response:
         cookie = request.headers.get("Cookie", "")
         site.cookies.append(cookie)
         if "solved=1" in cookie:
-            body = (
-                "<html><head><title>Real Page</title></head><body>"
-                + "x" * 20_000
-                + "</body></html>"
-            )
-        else:
-            body = (
-                '<html><body><div id="sec-if-cpt-container"></div>'
-                '<script>document.cookie="solved=1;path=/";'
-                "setTimeout(function(){location.reload();},800);</script></body></html>"
-            )
-        return Response(body, content_type="text/html")
+            return Response(real(), content_type="text/html")
+        return Response(
+            f"<html><body>{shows}"
+            '<script>document.cookie="solved=1;path=/";'
+            "setTimeout(function(){location.reload();},800);</script></body></html>",
+            content_type="text/html",
+        )
 
     site.handler = handler
     return site
+
+
+def _bare(script: str, status: int = 200) -> Site:
+    """Serve a page that shows a line and runs ``script``, whatever the request."""
+    return Site(
+        handler=lambda _r: Response(
+            f"<html><body><p>one line</p>{script}</body></html>",
+            status=status,
+            content_type="text/html",
+        )
+    )
+
+
+def _retrying_check() -> Site:
+    """Serve the same bare page 4 times, each reloading after 700 ms, and then the content."""
+    site = Site(handler=lambda _r: Response())
+
+    def handler(request: Request) -> Response:
+        site.cookies.append(request.headers.get("Cookie", ""))
+        if len(site.cookies) > 4:
+            return Response(_small_page(), content_type="text/html")
+        return Response(
+            "<html><body><p>one line</p>"
+            "<script>setTimeout(function(){location.reload();},700);</script></body></html>",
+            content_type="text/html",
+        )
+
+    site.handler = handler
+    return site
+
+
+def _redirect() -> Site:
+    """Serve a bare page whose script leads to another address, where the content is."""
+
+    def handler(request: Request) -> Response:
+        if request.args.get("lang"):
+            return Response(_small_page(), content_type="text/html")
+        return Response(
+            "<html><body><p>one line</p><script>setTimeout(function(){"
+            "location.replace('/?lang=en');},800);</script></body></html>",
+            content_type="text/html",
+        )
+
+    return Site(handler=handler)
+
+
+_DRAWS_LATE = (
+    "<script>setTimeout(function(){document.body.insertAdjacentHTML('beforeend',"
+    "'<p>drawn row</p>'.repeat(400)+'<p>'+'whole'+' page</p>');},1200);</script>"
+)
 
 
 def _captcha_wall() -> Site:
@@ -498,6 +694,18 @@ def _captcha_wall() -> Site:
     )
 
 
+def _refused_challenge() -> Site:
+    """Serve a Cloudflare challenge on a 403: the host has refused, and no wait passes it."""
+    return Site(
+        handler=lambda _r: Response(
+            "<html><head><title>Just a moment...</title></head><body>"
+            "<script>window._cf_chl_opt={cvId:'3',cType:'managed'};</script></body></html>",
+            status=403,
+            content_type="text/html",
+        )
+    )
+
+
 def _wall() -> Site:
     """A challenge that never moves and offers nothing to press: a refusal dressed as a page."""
     return Site(
@@ -509,11 +717,12 @@ def _wall() -> Site:
     )
 
 
-def _gated_waiting_room(label: str = "Continue") -> Site:
-    """A waiting room that never reloads itself: it opens its control late, and a press leads on.
+def _gated_waiting_room(opens_after_ms: int) -> Site:
+    """Serve a waiting room that never reloads itself: it opens its control, and a press leads on.
 
-    It stays closed for longer than a wall is given to show something, so passing it takes both
-    waiting for the control and pressing it. The real page says how many presses it took.
+    Passing it takes both waiting for the control and pressing it. The real page says how many
+    presses it took. Its control says "Weiter", so a heal that looks for an English label
+    never presses it.
     """
     site = Site(handler=lambda _r: Response())
 
@@ -526,7 +735,7 @@ def _gated_waiting_room(label: str = "Continue") -> Site:
                 f"<p>pressed {presses} time(s)</p>" + "x" * 20_000 + "</body></html>"
             )
         else:
-            gate = _held_gate(label, opens_after_ms=3000, leads_to="/?presses=")
+            gate = _held_gate("Weiter", opens_after_ms=opens_after_ms, leads_to="/?presses=")
             body = f"<html><head><title>Search</title></head><body>{gate}</body></html>"
         return Response(body, content_type="text/html")
 
@@ -540,11 +749,30 @@ _NEVER_CLICKED = (
 )
 
 
+# A sign-in page's own button, closed until its script has run.
+_OPENS_ITS_BUTTON = (
+    f"{_NEVER_CLICKED}<script>var own = document.getElementById('continueBtn');"
+    "own.disabled = true; setTimeout(function(){own.disabled = false;}, 800);</script>"
+)
+
+
 def _ordinary_page() -> Site:
     """An ordinary page with a Continue button of its own, which is nobody's to press."""
     return Site(
         handler=lambda _r: Response(
             f"<html><head><title>Checkout</title></head><body>{_NEVER_CLICKED}"
+            f"{'<p>page content row</p>' * 2000}</body></html>",
+            content_type="text/html",
+        )
+    )
+
+
+def _ordinary_page_that_changes() -> Site:
+    """Serve a page with content, whose script changes it before a watch would look twice."""
+    return Site(
+        handler=lambda _r: Response(
+            "<html><body><p id='state'>as loaded</p><script>setTimeout(function(){"
+            "document.getElementById('state').textContent='later';},450);</script>"
             f"{'<p>page content row</p>' * 2000}</body></html>",
             content_type="text/html",
         )
@@ -576,6 +804,7 @@ class Scenario:
     keeps_cookie: str | None = None  # benign cookie the judged request still sent
     drops_cookie: str | None = None  # anti-bot cookie it no longer sent
     max_s: float | None = None  # wall time of the judged fetch
+    late: bool = False  # every tab takes in the record of each document's outcome late
 
 
 _HEALED = AntiBot(vendor="akamai", kind="block", resolved=True)
@@ -620,7 +849,7 @@ SCENARIOS: dict[str, Scenario] = {
         requests=1,
     ),
     "captures_a_challenge_without_bypass": Scenario(
-        _challenge_then_real,
+        lambda: _challenge_then(_late_page),
         {},
         ({},),
         200,
@@ -629,18 +858,118 @@ SCENARIOS: dict[str, Scenario] = {
     ),
     # Waiting ends when the real page arrives, far short of the cap.
     "waits_out_a_challenge_with_bypass": Scenario(
-        _challenge_then_real,
+        lambda: _challenge_then(_late_page),
         {"bypass_anti_bot": True},
         ({"timeout_ms": 30_000},),
         200,
-        "Real Page",
+        "whole page",
         _challenge("akamai", resolved=True),
         max_s=CHALLENGE_MAX_WAIT_S / 2,
     ),
-    # A waiting room that never reloads itself and opens its control late: the heal waits for the
-    # control, presses it once, and the page it leads to is what the caller gets.
-    "presses_a_gate_once_it_opens": Scenario(
-        _gated_waiting_room,
+    "waits_for_a_page_still_arriving": Scenario(
+        lambda: _challenge_then(_slow_page),
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        200,
+        "whole page",
+        _challenge("akamai", resolved=True),
+        max_s=CHALLENGE_MAX_WAIT_S / 2,
+    ),
+    "ends_the_wait_at_a_small_page": Scenario(
+        lambda: _challenge_then(_small_page),
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        200,
+        "whole page",
+        _challenge("akamai", resolved=True),
+        max_s=WALL_S + 0.8,
+    ),
+    "ends_the_wait_at_a_bare_page": Scenario(
+        lambda: _challenge_then(_bare_page),
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        200,
+        "whole page",
+        _challenge("akamai", resolved=True),
+        max_s=CHALLENGE_MAX_WAIT_S / 4,
+    ),
+    # A check no rule names is known by what it does: it shows nothing, and gives way to the
+    # page at its own address.
+    "names_a_check_by_its_reload": Scenario(
+        lambda: _challenge_then(_small_page, shows="<p>one line</p>"),
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        200,
+        "whole page",
+        AntiBot(vendor=None, kind="challenge", resolved=True),
+        max_s=WALL_S + 0.8,
+    ),
+    "waits_for_a_check_that_retries": Scenario(
+        _retrying_check,
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        200,
+        "whole page",
+        AntiBot(vendor=None, kind="challenge", resolved=True),
+        max_s=CHALLENGE_MAX_WAIT_S / 2,
+    ),
+    # It never gives way to content, and the watch leaves the fetch time to answer.
+    "reports_a_check_that_only_reloads": Scenario(
+        lambda: _bare("<script>setTimeout(function(){location.reload();},700);</script>"),
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 5_000},),
+        200,
+        "one line",
+        AntiBot(vendor=None, kind="challenge", resolved=False),
+    ),
+    "follows_a_redirect_without_a_verdict": Scenario(
+        _redirect, {"bypass_anti_bot": True}, ({},), 200, "whole page", None, max_s=WALL_S + 0.8
+    ),
+    "waits_for_a_page_that_draws_late": Scenario(
+        lambda: _bare(_DRAWS_LATE),
+        {"bypass_anti_bot": True},
+        ({},),
+        200,
+        "whole page",
+        None,
+        max_s=WALL_S + 1.5,
+    ),
+    "leaves_a_bare_page_that_never_moves": Scenario(
+        lambda: _bare("<script>var still = 1;</script>"),
+        {"bypass_anti_bot": True},
+        ({},),
+        200,
+        "one line",
+        None,
+        max_s=CHALLENGE_MAX_WAIT_S / 4,
+    ),
+    "never_watches_a_page_with_content": Scenario(
+        _ordinary_page_that_changes, {"bypass_anti_bot": True}, ({},), 200, "as loaded", None
+    ),
+    "never_presses_a_bare_pages_control": Scenario(
+        lambda: _bare(_OPENS_ITS_BUTTON),
+        {"bypass_anti_bot": True},
+        ({},),
+        200,
+        "never clicked",
+        None,
+    ),
+    "never_watches_a_page_without_script": Scenario(
+        lambda: _bare(""), {"bypass_anti_bot": True}, ({},), 200, "one line", None, max_s=AT_ONCE_S
+    ),
+    "never_watches_a_refusal": Scenario(
+        lambda: _bare("<script>var still = 1;</script>", status=404),
+        {"bypass_anti_bot": True},
+        ({},),
+        404,
+        "one line",
+        None,
+        max_s=AT_ONCE_S,
+    ),
+    # A waiting room that never reloads itself opens its control late. The heal waits for the
+    # control, presses it once, and the caller gets the page it leads to.
+    "presses_a_gate_in_any_language": Scenario(
+        lambda: _gated_waiting_room(3000),
         {"bypass_anti_bot": True},
         ({"timeout_ms": 30_000},),
         200,
@@ -648,10 +977,8 @@ SCENARIOS: dict[str, Scenario] = {
         _challenge("google", resolved=True),
         max_s=CHALLENGE_MAX_WAIT_S / 2,
     ),
-    # The control is known by the gate having held it closed, never by what it says: the same
-    # gate in another language passes the same way.
-    "presses_a_gate_in_any_language": Scenario(
-        lambda: _gated_waiting_room(label="Weiter"),
+    "presses_a_gate_that_opens_early": Scenario(
+        lambda: _gated_waiting_room(300),
         {"bypass_anti_bot": True},
         ({"timeout_ms": 30_000},),
         200,
@@ -698,12 +1025,34 @@ SCENARIOS: dict[str, Scenario] = {
         200,
         "unusual traffic",
         _challenge("recaptcha"),
-        max_s=CHALLENGE_MAX_WAIT_S / 4,
+        max_s=AT_ONCE_S,
+    ),
+    "reports_a_refused_challenge_at_once": Scenario(
+        _refused_challenge,
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        403,
+        "Just a moment",
+        _challenge("cloudflare"),
+        max_s=AT_ONCE_S,
+    ),
+    "reports_a_refused_challenge_recorded_late": Scenario(
+        _refused_challenge,
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        403,
+        "Just a moment",
+        _challenge("cloudflare"),
+        max_s=AT_ONCE_S,
+        late=True,
     ),
 }
 
 
-@pytest.mark.parametrize("name", list(SCENARIOS))
+@pytest.mark.parametrize(
+    "name",
+    [pytest.param(name, marks=[NEEDS_SEAMS] if s.late else []) for name, s in SCENARIOS.items()],
+)
 def test_bypass_scenario(httpserver: HTTPServer, name: str) -> None:
     """What ``bypass_anti_bot`` does with a verdict; each scenario gets a fresh cookie jar."""
     s = SCENARIOS[name]
@@ -713,9 +1062,15 @@ def test_bypass_scenario(httpserver: HTTPServer, name: str) -> None:
     with Client(concurrency=1, **s.client) as client:
         for kwargs in s.fetches[:-1]:
             client.fetch(url, **kwargs)
-        started = perf_counter()
-        r = client.fetch(url, **s.fetches[-1])
-        elapsed = perf_counter() - started
+        if s.late:
+            seam("_late_records")(record="outcome")
+        try:
+            started = perf_counter()
+            r = client.fetch(url, **s.fetches[-1])
+            elapsed = perf_counter() - started
+        finally:
+            if s.late:
+                seam("_late_records")(record="")
     assert r.status_code == s.status
     assert s.shows in r
     assert r.anti_bot == s.verdict

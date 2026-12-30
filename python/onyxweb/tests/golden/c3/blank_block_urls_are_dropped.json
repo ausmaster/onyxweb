@@ -1,0 +1,18 @@
+{
+ "value": {
+  "block_urls": [
+   "*://a/*"
+  ],
+  "disable_cache": false,
+  "download_bps": null,
+  "extra_headers": {},
+  "ignore_https_errors": true,
+  "latency_ms": null,
+  "offline": false,
+  "proxy": null,
+  "proxy_bypass_list": null,
+  "upload_bps": null,
+  "user_agent": null,
+  "user_agent_metadata": null
+ }
+}

@@ -1,0 +1,14 @@
+{
+ "alive": true,
+ "closed": false,
+ "fetched": [
+  [
+   "http://example.test/page",
+   {}
+  ]
+ ],
+ "outcome": {
+  "image": "png"
+ },
+ "sessions": []
+}

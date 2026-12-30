@@ -1,0 +1,27 @@
+[
+ {
+  "console": [
+   [
+    "error",
+    "m_late"
+   ]
+  ],
+  "errors": [
+   "m_late"
+  ],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body>x</body></html>",
+  "post_load_results": [
+   null
+  ],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

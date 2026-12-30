@@ -1,0 +1,33 @@
+[
+ {
+  "console": [
+   [
+    "error",
+    "FINDING:dom-injection:inj1:XSS_INJ_1"
+   ],
+   [
+    "error",
+    "FINDING:dom-injection:inj3:XSS_INJ_3"
+   ]
+  ],
+  "errors": [
+   "FINDING:dom-injection:inj1:XSS_INJ_1",
+   "FINDING:dom-injection:inj3:XSS_INJ_3"
+  ],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body><a id=\"a1\" href=\"javascript:document.body.appendChild(Object.assign(document.createElement('div'), {id:'inj1', textContent:'XSS_INJ_1'}))\">a1</a><a id=\"a2\" href=\"javascript:window.location.href='/elsewhere'\">a2</a><a id=\"a3\" href=\"javascript:document.body.appendChild(Object.assign(document.createElement('div'), {id:'inj3', textContent:'XSS_INJ_3'}))\">a3</a><div id=\"inj1\">XSS_INJ_1</div><div id=\"inj3\">XSS_INJ_3</div></body></html>",
+  "post_load_results": [
+   null,
+   null
+  ],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

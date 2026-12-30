@@ -1,0 +1,11 @@
+{
+ "is": [
+  "OnyxwebError",
+  "RuntimeError"
+ ],
+ "kind": "http_status",
+ "message": "{base}/empty/404 answered HTTP 404 with no body, which Chrome will not render; the origin refused the request, so retry it later, or fetch with engine=\"shell\" to read the empty page it sends",
+ "status_code": 404,
+ "type": "OnyxwebError",
+ "url": "{base}/empty/404"
+}

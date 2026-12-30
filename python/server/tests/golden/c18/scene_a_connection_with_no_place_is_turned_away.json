@@ -1,0 +1,9 @@
+[
+ "held answered: HTTP/1.1 200 Connection Established",
+ "turned answered: HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 160\r\nX-Onyxweb-Egress: full\r\nConnection: close",
+ "turned rest: b'the egress proxy is full: 1 connections are open and none has been silent for 30 s, so this one waited 1 s for a place and got none; fetch fewer pages at once.\\n'",
+ "held 1, waiting 0, evicted 0, turned away 1, refused 0, dialled 1, floor 30 s",
+ "held echoes: b'ping'",
+ "waiting answered: HTTP/1.1 200 Connection Established",
+ "held 1, waiting 0, evicted 0, turned away 1, refused 0, dialled 2, floor 30 s"
+]

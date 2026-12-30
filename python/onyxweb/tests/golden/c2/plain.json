@@ -1,0 +1,30 @@
+{
+ "cookies": {},
+ "headers": {
+  "Connection": "close",
+  "Content-Length": "42",
+  "Content-Type": "text/html; charset=utf-8",
+  "Server": "test-srv",
+  "X-Custom-Header": "onyxweb"
+ },
+ "metadata": {
+  "body_hashes": {
+   "md5": "9f1476915a29f4d58c30ef08e0e85aa4",
+   "mmh3": -833581221,
+   "sha256": "7e931178bc9837d63eb7ba990e05f99721fb636e23aa3510cbfaaca0f7e43a5d"
+  },
+  "cert_info": null,
+  "content_length": 55,
+  "final_url": "{base}/",
+  "mime_type": "text/html",
+  "protocol": "http/1.1",
+  "redirect_chain": [],
+  "remote_ip": "127.0.0.1",
+  "request_method": "GET",
+  "request_url": "{base}/",
+  "status_code": 200,
+  "status_text": "OK"
+ },
+ "set_cookie": [],
+ "text": "hello — éèê"
+}

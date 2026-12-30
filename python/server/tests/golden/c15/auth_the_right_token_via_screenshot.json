@@ -1,0 +1,51 @@
+{
+ "browsers": [
+  {
+   "asked": [
+    {}
+   ],
+   "engine": "full",
+   "sessions": []
+  }
+ ],
+ "responses": [
+  {
+   "body": {
+    "image": "png"
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 200,
+   "type": "image/png"
+  },
+  {
+   "body": {
+    "engines": {
+     "full": true
+    },
+    "stats": {
+     "egress_evictions": 0,
+     "egress_held": 0,
+     "egress_places": 0,
+     "egress_refusals": 0,
+     "egress_turned_away": 0,
+     "egress_waiting": 0,
+     "failures": {},
+     "held_bytes": 0,
+     "held_pages": 0,
+     "max_sessions": 16,
+     "requests": 1,
+     "restarts": 0,
+     "retries": 0,
+     "sessions": 0
+    },
+    "status": "ok"
+   },
+   "challenge": null,
+   "encoding": null,
+   "status": 200,
+   "type": "application/json"
+  }
+ ],
+ "then": null
+}

@@ -1,0 +1,25 @@
+[
+ {
+  "console": [
+   [
+    "error",
+    "FINDING:alert:[\"XSS-A\"]"
+   ]
+  ],
+  "errors": [
+   "FINDING:alert:[\"XSS-A\"]"
+  ],
+  "final_url": "{base}/",
+  "headers": {},
+  "html": "<html><head></head><body><h1>q=<script>alert(\"XSS-A\")</script></h1></body></html>",
+  "post_load_results": [],
+  "protocol": "http/1.1",
+  "requests": [
+   [
+    "/",
+    null
+   ]
+  ],
+  "status_code": 200
+ }
+]

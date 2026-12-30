@@ -1,0 +1,20 @@
+{
+ "asked": [
+  [
+   "https://site0.test/",
+   {
+    "block_urls": [
+     "*://*.ads.test/*"
+    ],
+    "wait_after_ms": 100
+   }
+  ]
+ ],
+ "blocks": [
+  "text",
+  "image"
+ ],
+ "built": [
+  "full"
+ ]
+}

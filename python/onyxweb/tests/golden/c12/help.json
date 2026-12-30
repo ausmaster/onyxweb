@@ -1,0 +1,53 @@
+{
+ "code": 0,
+ "files": {},
+ "headers": {},
+ "installs": [],
+ "stderr": "",
+ "stdout": {
+  "commands": [
+   "page"
+  ],
+  "errors": [],
+  "options": [
+   "--all",
+   "--chrome",
+   "--dest",
+   "--engine",
+   "--force",
+   "--format",
+   "--full-page",
+   "--header",
+   "--headers-file",
+   "--height",
+   "--help",
+   "--ignore-certificate-errors",
+   "--ignore-certs",
+   "--install",
+   "--json",
+   "--locale",
+   "--meta",
+   "--no-js",
+   "--output",
+   "--platform",
+   "--preset",
+   "--proxy",
+   "--quality",
+   "--screenshot",
+   "--screenshot-only",
+   "--timeout-ms",
+   "--timezone",
+   "--user-agent",
+   "--version",
+   "--width",
+   "-A",
+   "-H",
+   "-h",
+   "-m",
+   "-o",
+   "-prefixed",
+   "-s"
+  ],
+  "program": "usage: python -m onyxweb"
+ }
+}
