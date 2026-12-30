@@ -324,14 +324,7 @@ impl Buckets {
     /// What the page displays: text under `<body>` (the whole document when there
     /// is none), with script, style, noscript and template content left out.
     fn text(&self) -> String {
-        self.core.with_parsed(|p| {
-            let body = Selector::parse("body").ok();
-            let root = body
-                .as_ref()
-                .and_then(|s| p.html.select(s).next())
-                .unwrap_or_else(|| p.html.root_element());
-            collect_text(root)
-        })
+        self.core.with_parsed(|p| displayed_text(&p.html))
     }
 
     /// The first `<title>`'s text, or `None` when the page has none.
@@ -1311,6 +1304,16 @@ fn parse_selector(s: &str) -> PyResult<Selector> {
     })
 }
 
+/// The text of the `<body>`, or of the whole document when it has none.
+fn displayed_text(html: &Html) -> String {
+    let body = Selector::parse("body").ok();
+    let root = body
+        .as_ref()
+        .and_then(|s| html.select(s).next())
+        .unwrap_or_else(|| html.root_element());
+    collect_text(root)
+}
+
 /// Text as the page displays it: block edges break lines, table cells keep a row together,
 /// `<pre>` keeps its spacing, and runs of whitespace collapse elsewhere.
 fn collect_text(e: ElementRef<'_>) -> String {
@@ -1390,6 +1393,73 @@ fn push_text(out: &mut String, text: &str, raw: bool) {
             out.push(' ');
         }
     }
+}
+
+/// Fewest characters of text that are content of a page's own. A bot check explains itself in
+/// less.
+const CONTENT_MIN_CHARS: usize = 2_000;
+
+/// Most links to other pages of its own host that a page without content has. A bot check offers
+/// a contact or an imprint; a page of a site offers the site.
+const OWN_LINKS_MAX: usize = 3;
+
+/// Whether the page at `url` has content of its own: text, or a way into its site.
+///
+/// Read from the parse, so script counts for nothing, however much of it a page carries.
+pub(crate) fn has_content(html: &str, url: &str) -> bool {
+    shows_content(&Html::parse_document(html), url)
+}
+
+/// Whether the page at `url` shows no content and runs script, as a bot check does.
+pub(crate) fn is_bare(html: &str, url: &str) -> bool {
+    let html = Html::parse_document(html);
+    let script = Selector::parse("script").ok();
+    script.is_some_and(|s| html.select(&s).next().is_some()) && !shows_content(&html, url)
+}
+
+fn shows_content(html: &Html, url: &str) -> bool {
+    displayed_text(html).chars().count() >= CONTENT_MIN_CHARS
+        || own_links(html, url) > OWN_LINKS_MAX
+}
+
+/// Whether a form holds the element `widget` and asks a person for nothing outside it.
+pub(crate) fn form_asks_only_for(html: &str, widget: &str) -> bool {
+    let html = Html::parse_document(html);
+    let (Ok(forms), Ok(widgets), Ok(fields)) = (
+        Selector::parse("form"),
+        Selector::parse(widget),
+        Selector::parse("input:not([type=hidden]), select, textarea"),
+    ) else {
+        return false;
+    };
+    html.select(&forms).any(|form| {
+        let inside: HashSet<NodeId> = form
+            .select(&widgets)
+            .flat_map(|w| w.select(&fields))
+            .map(|field| field.id())
+            .collect();
+        form.select(&widgets).next().is_some()
+            && form
+                .select(&fields)
+                .all(|field| inside.contains(&field.id()))
+    })
+}
+
+/// How many other pages of its own host the page at `url` links to.
+fn own_links(html: &Html, url: &str) -> usize {
+    let (Some(base), Ok(here)) = (effective_base(html, Some(url)), Url::parse(url)) else {
+        return 0;
+    };
+    let Ok(links) = Selector::parse("a[href]") else {
+        return 0;
+    };
+    html.select(&links)
+        .filter_map(|a| base.join(a.value().attr("href")?).ok())
+        .filter(|to| to.host() == here.host())
+        .map(|to| (to.path().to_string(), to.query().map(str::to_string)))
+        .filter(|(path, query)| (path.as_str(), query.as_deref()) != (here.path(), here.query()))
+        .collect::<HashSet<_>>()
+        .len()
 }
 
 /// Tags whose text is code or data, never content.

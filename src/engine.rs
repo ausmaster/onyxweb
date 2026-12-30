@@ -28,6 +28,7 @@ use crate::config::{
     ActionErrorPolicy, ActionRs, ClientConfigRs, FetchConfigRs, HashNavigation, ImageFormat,
     ScreenshotConfigRs, WaitUntil,
 };
+use crate::dom::{form_asks_only_for, has_content, is_bare};
 use crate::error::{OnyxError, Result, navigation_failure};
 use crate::pool::{CertInfoRs, PageGuard, block_patterns, metrics};
 use crate::result::ConsoleMessageRs;
@@ -246,6 +247,7 @@ pub async fn capture_page(
     // navigation is then still open in the tab, and the next one would queue behind it.
     let left_open = std::sync::atomic::AtomicBool::new(false);
     let fut_result = loop {
+        let started = Instant::now();
         let fut = async {
             reached_lifecycle.store(false, std::sync::atomic::Ordering::Relaxed);
             left_open.store(false, Ordering::Relaxed);
@@ -460,37 +462,60 @@ pub async fn capture_page(
             // reflect the real page (the reload fires a fresh responseReceived).
             // A challenge that never auto-solves (e.g. an interactive captcha)
             // just times out and we capture whatever's on screen.
+            //
+            // A check no rule names is known by what it does. It shows nothing, then gives way
+            // to the page at its own address. So a bare page is watched too, and named a
+            // challenge only when it did that.
             let mut challenge_hit: Option<&'static str> = None;
+            let mut unnamed = false;
             if bypass_anti_bot {
                 let mut probe = page.content().await.unwrap_or_default();
-                if let Some(vendor) = challenge_vendor(&probe) {
-                    challenge_hit = Some(vendor);
-                    // A challenge served with an error status is a refusal wearing a page: the
-                    // host answered once, and waiting on it again only costs the caller time.
-                    // One served on 200 is a gate, and gates are worth waiting for.
-                    let refused = guard
-                        .main_doc_status()
-                        .await
-                        .is_some_and(|status| status >= 400);
+                let at = page.url().await.ok().flatten();
+                let at = at.as_deref().unwrap_or(url);
+                let named = challenge_vendor(&probe, at);
+                // A challenge served with an error status is a refusal wearing a page. The
+                // host answered once, and waiting on it again only costs the caller time.
+                // One served on 200 is a gate, and gates are worth waiting for.
+                let refused = guard
+                    .main_doc_status()
+                    .await
+                    .is_some_and(|status| status >= 400);
+                if named.is_some() || is_bare(&probe, at) {
+                    challenge_hit = named;
+                    let vendor = named.unwrap_or("unnamed");
                     // The detector names a page for its captcha only when that captcha is drawn for
                     // a person to solve, so its verdict decides. A captcha on another vendor's page
                     // is read from the page itself.
                     let captcha = matches!(vendor, "recaptcha" | "hcaptcha")
                         || is_interactive_captcha(&probe);
                     let waitable = !captcha && !refused;
+                    // A bare page is most often an ordinary one, so its watch takes at most half
+                    // of the time the fetch has left.
+                    let left = Duration::from_millis(timeout_ms).saturating_sub(started.elapsed());
+                    let longest = match named {
+                        Some(_) => Duration::from_millis(CHALLENGE_MAX_WAIT_MS),
+                        None => BARE_MAX_WATCH.min(left / 2),
+                    };
                     log::debug!(
                         target: "onyxweb::engine",
-                        "[{url}] anti-bot challenge ({vendor}) detected — {}",
+                        "[{url}] {} — {}",
+                        match named {
+                            Some(vendor) => format!("anti-bot challenge ({vendor}) detected"),
+                            None => "a page with no content, which may be a check".to_string(),
+                        },
                         if !waitable {
                             "reported as it stands: waiting cannot pass it".to_string()
                         } else {
-                            format!("waiting up to {CHALLENGE_MAX_WAIT_MS}ms to resolve")
+                            format!("waiting up to {}ms to resolve", longest.as_millis())
                         }
                     );
-                    let deadline = Instant::now() + Duration::from_millis(CHALLENGE_MAX_WAIT_MS);
+                    let deadline = Instant::now() + longest;
+                    let mut born = document_born(page).await;
+                    let mut replaced = false;
                     let wait_start = Instant::now();
                     let mut last_len = probe.len();
                     let mut moved = false;
+                    let mut changed = Instant::now();
                     let mut pressed = false;
                     // The controls this challenge is holding closed, by position among the
                     // page's controls. Looked at before the wait, so a gate that opens its
@@ -501,29 +526,39 @@ pub async fn capture_page(
                     }
                     while waitable && Instant::now() < deadline {
                         tokio::time::sleep(Duration::from_millis(CHALLENGE_POLL_MS)).await;
+                        let now_born = document_born(page).await.or(born);
+                        let reloaded = born.is_some() && now_born != born;
+                        born = now_born;
+                        replaced |= reloaded;
                         probe = page.content().await.unwrap_or_default();
-                        if probe.len() != last_len {
-                            moved = true;
-                        }
                         let stable = probe.len() == last_len;
+                        if reloaded || !stable {
+                            moved = true;
+                            changed = Instant::now();
+                        }
                         last_len = probe.len();
                         // A gate ignores a click until its own check has finished and it opens
                         // its control, so the control is watched on every poll and pressed
-                        // once, when the page opens it. Nothing else on the page is touched.
-                        if !pressed && press_opened_control(page, &mut held).await {
+                        // once, when the page opens it. Nothing else on the page is touched, and
+                        // nothing at all on a page no rule names.
+                        if named.is_some()
+                            && !pressed
+                            && press_opened_control(page, &mut held).await
+                        {
                             pressed = true;
                             log::debug!(
                                 target: "onyxweb::engine",
                                 "[{url}] {vendor} challenge opened its control: pressed it"
                             );
                         }
-                        // Done once it's no longer a challenge AND the resolved
-                        // real page has stopped growing (two equal polls). The
-                        // challenge reload lands a thin early page (title only);
-                        // without the stability check we'd capture that.
-                        if !looks_like_challenge(&probe)
+                        // Done once the challenge is gone and the page behind it is whole:
+                        // loaded, and the same on 2 polls. A challenge's reload can land a
+                        // thin early page (title only). So a page that shows no content must
+                        // also stay quiet as long as a wall is given to move.
+                        if challenge_vendor(&probe, at).is_none()
                             && stable
-                            && probe.len() > RESOLVED_PAGE_MIN_BYTES
+                            && is_loaded(page).await
+                            && (has_content(&probe, at) || changed.elapsed() >= WALL_PROBE_TIMEOUT)
                         {
                             break;
                         }
@@ -544,9 +579,14 @@ pub async fn capture_page(
                     log::debug!(
                         target: "onyxweb::engine",
                         "[{url}] challenge wait done (resolved={}, bytes={})",
-                        !looks_like_challenge(&probe),
+                        challenge_vendor(&probe, at).is_none(),
                         probe.len()
                     );
+                    let now_at = page.url().await.ok().flatten();
+                    if named.is_none() && replaced && now_at.as_deref() == Some(at) {
+                        challenge_hit = Some("unknown");
+                        unnamed = true;
+                    }
                 }
             }
 
@@ -834,7 +874,9 @@ pub async fn capture_page(
             // above). `resolved` reflects whether the captured page is still a
             // challenge stub. The block case is handled after the retry loop.
             if let Some(vendor) = challenge_hit {
-                let resolved = !looks_like_challenge(out.html.as_deref().unwrap_or_default());
+                let html = out.html.as_deref().unwrap_or_default();
+                let resolved = challenge_vendor(html, &out.final_url).is_none()
+                    && (!unnamed || has_content(html, &out.final_url));
                 out.anti_bot = Some(AntiBotRs {
                     vendor: vendor_opt(vendor),
                     kind: "challenge",
@@ -1001,7 +1043,7 @@ pub async fn capture_page(
                 kind: "block",
                 resolved: false,
             })
-        } else if let Some(v) = challenge_vendor(html) {
+        } else if let Some(v) = challenge_vendor(html, &result.final_url) {
             Some(AntiBotRs {
                 vendor: vendor_opt(v),
                 kind: "challenge",
@@ -1064,7 +1106,10 @@ pub static CLEARED_NAVIGATIONS: AtomicU64 = AtomicU64::new(0);
 /// The clearing waits within the fetch's own budget. A page still leaving answers once it has
 /// left. A tab that never clears runs that budget out, and is replaced.
 async fn leave_for_blank(page: &Page) -> Result<()> {
-    match tokio::time::timeout(BLANK_GRACE, page.goto("about:blank")).await {
+    let hop = page.goto("about:blank");
+    #[cfg(feature = "test-seams")]
+    let hop = crate::seams::stall_who_ends(hop);
+    match tokio::time::timeout(BLANK_GRACE, hop).await {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(e)) => Err(OnyxError::from(e)),
         Err(_) => {
@@ -1090,6 +1135,8 @@ async fn leave_for_blank(page: &Page) -> Result<()> {
 /// wild — plus the navigation and load that follow, so this must exceed that delay by enough
 /// to let the page arrive.
 const CHALLENGE_MAX_WAIT_MS: u64 = 20_000;
+/// Longest a bare page is watched for giving way to the page behind it.
+const BARE_MAX_WATCH: Duration = Duration::from_secs(8);
 /// Poll interval while waiting for a challenge to resolve.
 const CHALLENGE_POLL_MS: u64 = 500;
 /// How long a challenge gets to show something before it is taken as a wall.
@@ -1097,10 +1144,6 @@ const CHALLENGE_POLL_MS: u64 = 500;
 /// A gate either offers a control to press or moves on its own; one that does neither is a
 /// refusal dressed as a page (a rate limit, an interactive captcha), and waiting cannot pass it.
 const WALL_PROBE_TIMEOUT: Duration = Duration::from_millis(2_000);
-
-/// A real page behind these WAFs is large; a challenge interstitial is a tiny
-/// stub. Signals that ALSO leak onto normal pages only count below this size.
-const CHALLENGE_STUB_MAX_BYTES: usize = 30_720;
 
 /// Whether `html` carries an interactive captcha: a widget a person must solve.
 ///
@@ -1124,31 +1167,33 @@ fn is_interactive_captcha(html: &str) -> bool {
     widget && ask
 }
 
-/// Smallest page the bypass wait accepts as the resolved one; less after a
-/// challenge reload is still the thin early page. Kept apart from
-/// `CHALLENGE_STUB_MAX_BYTES`, which tunes detection.
-const RESOLVED_PAGE_MIN_BYTES: usize = 15_000;
-
 /// Anti-bot challenge/interstitial detector — a small "checking your browser /
 /// verify you're human" page a WAF serves before the real one, which typically
 /// self-reloads once its JS check passes.
 ///
-/// Two tiers, because some markers also appear on the real page the WAF is
-/// protecting (Cloudflare's passive `challenge-platform` beacon + embedded
-/// Turnstile widgets; Imperva rewriting pages to reference `_Incapsula_Resource`):
-///   - Interstitial-exclusive markers never appear on a passed page → a challenge
-///     at any body size.
-///   - Leaky markers + generic challenge phrases only count on a small stub; a
-///     real page is never that tiny.
+/// A marker counts only on a page with no content of its own. Every marker also reaches real
+/// pages: a widget guards a form, Imperva rewrites the pages it protects, and a page about WAFs
+/// quotes them all. A check holds nothing else, so what the page shows decides, not its size.
 ///
-/// Extend either list as new vendors appear.
-fn challenge_vendor(html: &str) -> Option<&'static str> {
+/// ALTCHA's gate keeps the site's menu around it, so it is known by its form instead: one that
+/// asks for the check and nothing more.
+fn challenge_vendor(html: &str, url: &str) -> Option<&'static str> {
+    if html.contains("<altcha-widget") && form_asks_only_for(html, "altcha-widget") {
+        return Some("altcha");
+    }
+    marker_vendor(html).filter(|_| !has_content(html, url))
+}
+
+/// The vendor whose challenge marker `html` carries, `"unknown"` for a phrase that names none.
+///
+/// Extend the lists as vendors appear.
+fn marker_vendor(html: &str) -> Option<&'static str> {
     let lower = html.to_ascii_lowercase();
     let has = |m: &str| lower.contains(m);
     let any = |ms: &[&str]| ms.iter().any(|m| lower.contains(m));
 
     // AWS WAF: the envelope vars persist on a SOLVED page, so only the live
-    // proof-of-work loader proves the gate is still up. Size-independent.
+    // proof-of-work loader proves the gate is still up.
     if any(&["gokuprops", "awswafcookiedomainlist"])
         && any(&["token.awswaf.com", "awswafintegration", "checkforcerefresh"])
     {
@@ -1159,13 +1204,12 @@ fn challenge_vendor(html: &str) -> Option<&'static str> {
     // holding its own Continue control closed while it checks. Its wording is translated and
     // its element ids differ on every response, so it is known by its script: these three names
     // appear together in every capture of the gate and in no capture of a results page. None
-    // of them means anything alone — a `continueBtn` is on checkout pages everywhere. The gate
-    // is about 88 KB, so this is size-independent.
+    // of them means anything alone — a `continueBtn` is on checkout pages everywhere.
     if has("continuebtn") && has("delaymillis") && has("targeturl") {
         return Some("google");
     }
 
-    // Interstitial-exclusive: absent from real pages. Any size.
+    // Interstitial-exclusive: absent from the pages a WAF protects.
     const STRONG_MARKERS: &[(&str, &str)] = &[
         ("akamai", "sec-if-cpt-container"),
         ("akamai", "sec-cpt-if"),
@@ -1176,12 +1220,10 @@ fn challenge_vendor(html: &str) -> Option<&'static str> {
         ("datadome", "captcha-delivery.com"),
         ("datadome", "ddcaptchaencoded"),
         ("imperva", "incapsula incident"),
+        ("anubis", "<script id=\"anubis_challenge\""),
     ];
     if let Some((vendor, _)) = STRONG_MARKERS.iter().find(|(_, m)| lower.contains(m)) {
         return Some(vendor);
-    }
-    if html.len() >= CHALLENGE_STUB_MAX_BYTES {
-        return None;
     }
 
     // Akamai's sensor bundle loads on every Akamai-fronted page, so `akam/13`
@@ -1216,7 +1258,6 @@ fn challenge_vendor(html: &str) -> Option<&'static str> {
     }
 
     const WEAK_MARKERS: &[(&str, &str)] = &[
-        ("cloudflare", "cdn-cgi/challenge-platform"),
         ("cloudflare", "turnstile"),
         ("imperva", "_incapsula_resource"),
         ("imperva", "/_incapsula"),
@@ -1337,10 +1378,6 @@ async fn click_if_present(page: &chromiumoxide::Page, selector: &str) -> bool {
     }
 }
 
-fn looks_like_challenge(html: &str) -> bool {
-    challenge_vendor(html).is_some()
-}
-
 /// Serialize the document, optionally reaching past `outerHTML`'s blind spots.
 ///
 /// - shadow roots: `outerHTML` never emits them; `getHTML` does, but only for
@@ -1400,15 +1437,26 @@ async fn settle_replacement(page: &chromiumoxide::Page) {
     let deadline = Instant::now() + REPLACEMENT_SETTLE_MAX;
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(CHALLENGE_POLL_MS / 10)).await;
-        let state = page
-            .evaluate("document.readyState")
-            .await
-            .ok()
-            .and_then(|v| v.into_value::<String>().ok());
-        if state.as_deref() == Some("complete") {
+        if is_loaded(page).await {
             return;
         }
     }
+}
+
+/// When the tab's document was made, by the page's own clock; `None` while 1 gives way to the
+/// next. 2 documents in a tab never share it.
+async fn document_born(page: &chromiumoxide::Page) -> Option<f64> {
+    let born = page.evaluate("performance.timeOrigin").await.ok()?;
+    born.into_value().ok()
+}
+
+/// Whether the tab's document has finished loading; `false` while 1 gives way to the next.
+async fn is_loaded(page: &chromiumoxide::Page) -> bool {
+    page.evaluate("document.readyState")
+        .await
+        .ok()
+        .and_then(|v| v.into_value::<String>().ok())
+        .is_some_and(|state| state == "complete")
 }
 
 /// Whether a read failed because the document it targeted was replaced under it: the page

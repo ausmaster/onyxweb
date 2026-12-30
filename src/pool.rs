@@ -281,6 +281,9 @@ pub struct PagePool {
     /// Bumped on every config change; tabs created at an older generation are
     /// recreated on acquire.
     generation: AtomicU64,
+    /// To the task that drives Chrome's connection. A request sent here is answered once every
+    /// event that task has read is handed to its listeners.
+    driver: mpsc::UnboundedSender<oneshot::Sender<()>>,
     #[allow(dead_code)]
     size: usize,
 }
@@ -292,6 +295,7 @@ impl PagePool {
         browser: Arc<BrowserLock<Browser>>,
         size: usize,
         config: Arc<RwLock<ClientConfigRs>>,
+        driver: mpsc::UnboundedSender<oneshot::Sender<()>>,
     ) -> Result<Arc<Self>> {
         let t0 = std::time::Instant::now();
         log::info!(target: "onyxweb::pool", "creating pool of {size} pages");
@@ -309,6 +313,7 @@ impl PagePool {
             sem: Arc::new(Semaphore::new(size)),
             config,
             generation: AtomicU64::new(0),
+            driver,
             size,
         }))
     }
@@ -548,16 +553,17 @@ impl PageGuard {
 
     /// Wait until this tab's recorders have taken in every event Chrome sent before this call.
     ///
-    /// Chrome's events reach a recorder's queue in the order they were sent, but each recorder
-    /// takes them in on its own task. A page that has loaded may still have records queued: its
-    /// last console lines, or the failure or status of its document. A read made before they are
-    /// taken in would miss them, and a clear would let them land after it.
+    /// An event passes 2 tasks: the driver hands it to a recorder's queue, and the recorder takes
+    /// it in. A page that has loaded may still have records on the way: its last console lines, or
+    /// the failure or status of its document. A read made before they are taken in would miss
+    /// them, and a clear would let them land after it. So the driver is asked first.
     async fn take_in(&self) {
         #[cfg(feature = "test-seams")]
         crate::seams::taken_in();
-        for recorder in &self.page.as_ref().expect("guard drained").recorders {
+        let recorders = &self.page.as_ref().expect("guard drained").recorders;
+        for task in std::iter::once(&self.pool.driver).chain(recorders) {
             let (done, taken) = oneshot::channel();
-            if recorder.send(done).is_ok() {
+            if task.send(done).is_ok() {
                 let _ = taken.await;
             }
         }
