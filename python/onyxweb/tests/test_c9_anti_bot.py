@@ -77,6 +77,15 @@ _TURNSTILE = (
 )
 
 
+def _altcha_form(fields: str = "") -> str:
+    """Guard a form that asks for ``fields`` with an ALTCHA widget, as the widget draws itself."""
+    return (
+        f'<form method="post" action="/verify">{fields}<altcha-widget challenge="/challenge">'
+        '<input type="checkbox" required><label>I am not a robot</label></altcha-widget>'
+        '<input type="hidden" name="altcha"></form>'
+    )
+
+
 def _held_gate(label: str = "Continue", opens_after_ms: int = 0, leads_to: str = "") -> str:
     """A waiting room that holds its own control closed, shaped like a capture of a real one.
 
@@ -205,6 +214,18 @@ VERDICTS: dict[str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool]
     "verifying_phrase_alone": (Served(_stub("<p>Verifying your request</p>")), None, None),
     # `akam/13` loads on every Akamai-fronted page, challenged or not.
     "akamai_sensor_alone": (Served(_stub("<script src='/akam/13/abc123'></script>")), None, None),
+    "anubis_markup_quoted": (
+        Served(_stub('<pre>&lt;script id="anubis_challenge" type="application/json"&gt;</pre>')),
+        None,
+        None,
+    ),
+    # A form that asks for more than its widget is a form the widget guards.
+    "altcha_contact_form": (Served(_stub(_altcha_form('<input name="email">'))), None, None),
+    "altcha_comment_form": (
+        Served(_stub(_altcha_form("<textarea name='comment'></textarea>"))),
+        None,
+        None,
+    ),
     # --- challenges --------------------------------------------------------
     "cloudflare_stub": (
         Served(
@@ -305,6 +326,21 @@ VERDICTS: dict[str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool]
         _challenge("perimeterx"),
         None,
     ),
+    # A site can reword or translate the check, so it is known by the data its script reads.
+    "anubis_check": (
+        Served(
+            "<html><head><title>Kollar att du inte är en bot</title>"
+            '<script id="anubis_version" type="application/json">"v1.27.0"</script>'
+            '<script id="anubis_challenge" type="application/json">{"rules":{}}</script></head>'
+            "<body><p>Vi kollar att du inte är en bot</p></body></html>",
+            status=202,
+        ),
+        _challenge("anubis"),
+        None,
+    ),
+    # The gate sits inside the site's own menu, so the page has links and still asks for nothing
+    # but the check.
+    "altcha_gate_linked": (_linked(_altcha_form()), _challenge("altcha"), None),
     # Kasada serves 200 shells too, not only 403/429.
     "kasada_body_marker": (
         Served(_stub("<script src='/ips.js'></script><script>window._kpsdk=1</script>")),

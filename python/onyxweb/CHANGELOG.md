@@ -5,6 +5,10 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 
 ## [Unreleased]
 
+### Added
+- `.anti_bot` names 2 proof-of-work checks: `anubis` and `altcha`. Their pages came back as
+  ordinary ones with `anti_bot=None`, so a caller could store the check as the page.
+
 ### Changed
 - When Chrome refuses an action with `on_error="abort"`, the error's `.kind` is
   `action_failed`. That covers a selector that matches nothing, or an element that cannot take

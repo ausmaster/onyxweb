@@ -245,8 +245,8 @@ class AntiBot:
     Attributes:
         vendor: Detected vendor — ``"akamai"`` / ``"cloudflare"`` /
             ``"datadome"`` / ``"perimeterx"`` / ``"imperva"`` / ``"aws"`` /
-            ``"kasada"`` / ``"google"`` / ``"recaptcha"`` / ``"hcaptcha"`` — or ``None`` for a
-            generic challenge with no identifiable vendor.
+            ``"kasada"`` / ``"google"`` / ``"anubis"`` / ``"altcha"`` / ``"recaptcha"`` /
+            ``"hcaptcha"`` — or ``None`` for a generic challenge with no identifiable vendor.
         kind: ``"challenge"`` (a JS interstitial or captcha gate) or ``"block"``
             (a hard 403/429/406). Interactive captchas are ``"challenge"`` with
             ``resolved=False`` — detected, but not auto-solvable.

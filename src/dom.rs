@@ -1412,6 +1412,29 @@ pub(crate) fn has_content(html: &str, url: &str) -> bool {
         || own_links(&html, url) > OWN_LINKS_MAX
 }
 
+/// Whether a form holds the element `widget` and asks a person for nothing outside it.
+pub(crate) fn form_asks_only_for(html: &str, widget: &str) -> bool {
+    let html = Html::parse_document(html);
+    let (Ok(forms), Ok(widgets), Ok(fields)) = (
+        Selector::parse("form"),
+        Selector::parse(widget),
+        Selector::parse("input:not([type=hidden]), select, textarea"),
+    ) else {
+        return false;
+    };
+    html.select(&forms).any(|form| {
+        let inside: HashSet<NodeId> = form
+            .select(&widgets)
+            .flat_map(|w| w.select(&fields))
+            .map(|field| field.id())
+            .collect();
+        form.select(&widgets).next().is_some()
+            && form
+                .select(&fields)
+                .all(|field| inside.contains(&field.id()))
+    })
+}
+
 /// How many other pages of its own host the page at `url` links to.
 fn own_links(html: &Html, url: &str) -> usize {
     let (Some(base), Ok(here)) = (effective_base(html, Some(url)), Url::parse(url)) else {

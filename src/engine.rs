@@ -28,7 +28,7 @@ use crate::config::{
     ActionErrorPolicy, ActionRs, ClientConfigRs, FetchConfigRs, HashNavigation, ImageFormat,
     ScreenshotConfigRs, WaitUntil,
 };
-use crate::dom::has_content;
+use crate::dom::{form_asks_only_for, has_content};
 use crate::error::{OnyxError, Result, navigation_failure};
 use crate::pool::{CertInfoRs, PageGuard, block_patterns, metrics};
 use crate::result::ConsoleMessageRs;
@@ -1135,7 +1135,13 @@ const RESOLVED_PAGE_MIN_BYTES: usize = 15_000;
 /// A marker counts only on a page with no content of its own. Every marker also reaches real
 /// pages: a widget guards a form, Imperva rewrites the pages it protects, and a page about WAFs
 /// quotes them all. A check holds nothing else, so what the page shows decides, not its size.
+///
+/// ALTCHA's gate keeps the site's menu around it, so it is known by its form instead: one that
+/// asks for the check and nothing more.
 fn challenge_vendor(html: &str, url: &str) -> Option<&'static str> {
+    if html.contains("<altcha-widget") && form_asks_only_for(html, "altcha-widget") {
+        return Some("altcha");
+    }
     marker_vendor(html).filter(|_| !has_content(html, url))
 }
 
@@ -1175,6 +1181,7 @@ fn marker_vendor(html: &str) -> Option<&'static str> {
         ("datadome", "captcha-delivery.com"),
         ("datadome", "ddcaptchaencoded"),
         ("imperva", "incapsula incident"),
+        ("anubis", "<script id=\"anubis_challenge\""),
     ];
     if let Some((vendor, _)) = STRONG_MARKERS.iter().find(|(_, m)| lower.contains(m)) {
         return Some(vendor);
