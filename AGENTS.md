@@ -128,8 +128,8 @@ C4 checks every such setting against a fresh client.
 
 - `RenderResult.anti_bot` is set on every fetch, whatever `bypass_anti_bot` says.
 - `engine.rs` runs 3 detectors in order: `header_signal`, `block_vendor`, `challenge_vendor`.
-- A marker only an interstitial can carry matches at any size. A marker an ordinary page can
-  carry matches only on a small stub, or together with others.
+- A marker counts only on a page with no content of its own: little text, and few links into its
+  own site. The page's size in bytes decides nothing.
 - A vendor name is used to detect, never to remedy. The bypass presses only a control the page
   held closed and then opened, once.
 - An origin's refusal is reported as the origin's, never as a browser fault. A challenge stub
