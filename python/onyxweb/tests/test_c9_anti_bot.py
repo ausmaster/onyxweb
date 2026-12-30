@@ -7,11 +7,11 @@ Two tables. ``VERDICTS`` pins detection: each row serves one response, and
 dropping the tab's anti-bot cookies and retrying once, or wait out a challenge
 until the real page arrives.
 
-Leaky markers — a CAPTCHA widget, Cloudflare's beacon, Imperva's resource
-script — count only on a small stub, never on a full page. Every row declares
-which side of that gate its body sits on, and the table checks it, so a fixture
-that drifts across the gate fails as a fixture error instead of passing for the
-wrong reason.
+A marker counts only on a page with no content of its own: little text, and few links
+into its own site. A page that quotes a marker, or protects a form with a widget, has
+content. The page's size in bytes says nothing, since a check can carry 60 KB of script.
+Every row declares whether its page has content, and the table checks that. So a fixture
+that drifts fails as a fixture error, and never passes for the wrong reason.
 """
 
 from __future__ import annotations
@@ -27,7 +27,8 @@ from onyxweb import AntiBot, Client, RenderResult
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
 
-STUB_MAX_BYTES = 30_720  # mirrors CHALLENGE_STUB_MAX_BYTES in src/engine.rs
+CONTENT_MIN_CHARS = 2_000  # mirrors CONTENT_MIN_CHARS in src/dom.rs
+OWN_LINKS_MAX = 3  # mirrors OWN_LINKS_MAX in src/dom.rs
 CHALLENGE_MAX_WAIT_S = 20.0  # mirrors CHALLENGE_MAX_WAIT_MS in src/engine.rs
 AT_ONCE_S = 1.5  # a verdict given at once, inside the 2 s a wall is given to move
 
@@ -39,7 +40,7 @@ class Served:
     body: str
     status: int = 200
     headers: tuple[tuple[str, str], ...] = ()
-    full: bool = False  # body is past the stub gate
+    full: bool = False  # the page has content of its own
 
 
 def _stub(inner: str) -> str:
@@ -48,8 +49,26 @@ def _stub(inner: str) -> str:
 
 
 def _full(inner: str) -> Served:
-    """A rendered page well past the stub gate, carrying ``inner``."""
+    """Serve ``inner`` on a page with much text of its own."""
     return Served(f"<html><body>{inner}{'<p>page content row</p>' * 2000}</body></html>", full=True)
+
+
+def _linked(inner: str) -> Served:
+    """Serve ``inner`` on a page with little text and a menu into its own site."""
+    menu = "".join(f'<a href="/section/{n}">Section</a>' for n in range(OWN_LINKS_MAX + 1))
+    return Served(_stub(menu + inner), full=True)
+
+
+# Links a check can carry: to other hosts, and to places in the check itself.
+_LINKS_AWAY = "".join(
+    f'<a href="https://example.com/{n}">About</a><a href="#part-{n}">Part</a>'
+    for n in range(OWN_LINKS_MAX + 1)
+)
+
+
+def _heavy(inner: str) -> Served:
+    """Serve ``inner`` on a page of 60 KB of script that shows nothing of its own."""
+    return Served(_stub(f"{inner}<script>var pad='{'x' * 60_000}';</script>"))
 
 
 _TURNSTILE = (
@@ -133,7 +152,31 @@ VERDICTS: dict[str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool]
         None,
         None,
     ),
+    # --- a page that quotes markers has content of its own -----------------------
+    "quoted_markers_full": (
+        _full(
+            "<h1>Awesome WAF</h1><p>Imperva says <code>Incapsula incident ID</code>, Akamai "
+            "<code>sec-if-cpt-container</code>, Cloudflare <code>window._cf_chl_opt</code>.</p>"
+            "<p>AWS sets <code>gokuProps</code> and loads <code>token.awswaf.com</code>.</p>"
+        ),
+        None,
+        None,
+    ),
+    "recaptcha_form_linked": (
+        _linked(
+            '<form><input name="email"><div class="g-recaptcha" data-sitekey="x"></div></form>'
+        ),
+        None,
+        None,
+    ),
+    "challenge_phrase_linked": (_linked("<p>Just a moment, the list is loading</p>"), None, None),
     # --- markers that ship on ordinary small pages are not a gate ---------------
+    # Cloudflare adds its beacon to every page of a zone, whatever the page holds.
+    "cloudflare_beacon_alone": (
+        Served(_stub('<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>')),
+        None,
+        None,
+    ),
     # reCAPTCHA v3 is scoreless and invisible; its badge sits on login pages.
     "recaptcha_v3_badge": (
         Served(
@@ -190,9 +233,8 @@ VERDICTS: dict[str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool]
         _challenge("akamai"),
         None,
     ),
-    # An interstitial-exclusive marker counts at any size.
-    "akamai_interstitial_full": (
-        _full('<div id="sec-if-cpt-container"></div>'),
+    "akamai_interstitial_heavy": (
+        _heavy('<div id="sec-if-cpt-container"></div>'),
         _challenge("akamai"),
         None,
     ),
@@ -230,6 +272,16 @@ VERDICTS: dict[str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool]
         _challenge("recaptcha"),
         None,
     ),
+    "recaptcha_checkbox_heavy": (
+        _heavy(
+            "<p>One more step. Please complete the security check.</p>"
+            f"{_LINKS_AWAY}"
+            "<iframe src='https://www.google.com/recaptcha/api2/anchor?k=x'></iframe>"
+            "<div id='g-recaptcha'></div>"
+        ),
+        _challenge("recaptcha"),
+        None,
+    ),
     "hcaptcha_stub": (
         Served(
             "<html><head><title>Verify</title></head><body>"
@@ -259,9 +311,9 @@ VERDICTS: dict[str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool]
         _challenge("kasada"),
         None,
     ),
-    # The AWS envelope with its live loader is an active challenge at any size.
-    "aws_loader_full": (
-        _full(
+    # The AWS envelope with its live loader is an active challenge.
+    "aws_loader_heavy": (
+        _heavy(
             "<script>window.gokuProps={};</script>"
             "<script src='https://token.awswaf.com/x/challenge.js'></script>"
         ),
@@ -314,8 +366,8 @@ VERDICTS: dict[str, tuple[Served, AntiBot | None, Callable[[RenderResult], bool]
         _challenge("google"),
         None,
     ),
-    # The real one is about 88 KB: well past the stub gate, so its size must not excuse it.
-    "google_waiting_room_full": (_full(_held_gate()), _challenge("google"), None),
+    # The real one is about 88 KB, so its size must not excuse it.
+    "google_waiting_room_heavy": (_heavy(_held_gate()), _challenge("google"), None),
     # --- header and status signals ----------------------------------------------
     # `cf-mitigated: challenge` marks a challenge on a 403 even with no body markers.
     "cloudflare_cf_mitigated_header": (
@@ -419,9 +471,6 @@ def client() -> Iterator[Client]:
 def test_verdict(client: Client, httpserver: HTTPServer, row: str) -> None:
     """Each response maps to its verdict; detection runs with bypass off."""
     served, expected, premise = VERDICTS[row]
-    assert (len(served.body.encode()) > STUB_MAX_BYTES) == served.full, (
-        "fixture sits on the wrong side of the stub gate"
-    )
     httpserver.expect_request(f"/{row}").respond_with_response(
         Response(
             served.body,
@@ -432,6 +481,10 @@ def test_verdict(client: Client, httpserver: HTTPServer, row: str) -> None:
     )
     r = client.fetch(httpserver.url_for(f"/{row}"))
     assert r.status_code == served.status
+    own = {a.attr("href") for a in r.dom.query('a[href^="/"]')}
+    assert (len(r.text) >= CONTENT_MIN_CHARS or len(own) > OWN_LINKS_MAX) == served.full, (
+        "fixture sits on the wrong side of the content gate"
+    )
     if premise is not None:
         assert premise(r), "the capture doesn't meet the row's premise"
     assert r.anti_bot == expected

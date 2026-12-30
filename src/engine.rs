@@ -28,6 +28,7 @@ use crate::config::{
     ActionErrorPolicy, ActionRs, ClientConfigRs, FetchConfigRs, HashNavigation, ImageFormat,
     ScreenshotConfigRs, WaitUntil,
 };
+use crate::dom::has_content;
 use crate::error::{OnyxError, Result, navigation_failure};
 use crate::pool::{CertInfoRs, PageGuard, block_patterns, metrics};
 use crate::result::ConsoleMessageRs;
@@ -463,7 +464,9 @@ pub async fn capture_page(
             let mut challenge_hit: Option<&'static str> = None;
             if bypass_anti_bot {
                 let mut probe = page.content().await.unwrap_or_default();
-                if let Some(vendor) = challenge_vendor(&probe) {
+                let at = page.url().await.ok().flatten();
+                let at = at.as_deref().unwrap_or(url);
+                if let Some(vendor) = challenge_vendor(&probe, at) {
                     challenge_hit = Some(vendor);
                     // A challenge served with an error status is a refusal wearing a page: the
                     // host answered once, and waiting on it again only costs the caller time.
@@ -521,7 +524,7 @@ pub async fn capture_page(
                         // real page has stopped growing (two equal polls). The
                         // challenge reload lands a thin early page (title only);
                         // without the stability check we'd capture that.
-                        if !looks_like_challenge(&probe)
+                        if challenge_vendor(&probe, at).is_none()
                             && stable
                             && probe.len() > RESOLVED_PAGE_MIN_BYTES
                         {
@@ -544,7 +547,7 @@ pub async fn capture_page(
                     log::debug!(
                         target: "onyxweb::engine",
                         "[{url}] challenge wait done (resolved={}, bytes={})",
-                        !looks_like_challenge(&probe),
+                        challenge_vendor(&probe, at).is_none(),
                         probe.len()
                     );
                 }
@@ -834,7 +837,8 @@ pub async fn capture_page(
             // above). `resolved` reflects whether the captured page is still a
             // challenge stub. The block case is handled after the retry loop.
             if let Some(vendor) = challenge_hit {
-                let resolved = !looks_like_challenge(out.html.as_deref().unwrap_or_default());
+                let html = out.html.as_deref().unwrap_or_default();
+                let resolved = challenge_vendor(html, &out.final_url).is_none();
                 out.anti_bot = Some(AntiBotRs {
                     vendor: vendor_opt(vendor),
                     kind: "challenge",
@@ -1001,7 +1005,7 @@ pub async fn capture_page(
                 kind: "block",
                 resolved: false,
             })
-        } else if let Some(v) = challenge_vendor(html) {
+        } else if let Some(v) = challenge_vendor(html, &result.final_url) {
             Some(AntiBotRs {
                 vendor: vendor_opt(v),
                 kind: "challenge",
@@ -1098,10 +1102,6 @@ const CHALLENGE_POLL_MS: u64 = 500;
 /// refusal dressed as a page (a rate limit, an interactive captcha), and waiting cannot pass it.
 const WALL_PROBE_TIMEOUT: Duration = Duration::from_millis(2_000);
 
-/// A real page behind these WAFs is large; a challenge interstitial is a tiny
-/// stub. Signals that ALSO leak onto normal pages only count below this size.
-const CHALLENGE_STUB_MAX_BYTES: usize = 30_720;
-
 /// Whether `html` carries an interactive captcha: a widget a person must solve.
 ///
 /// Waiting cannot pass one and neither can a press, so the bypass never waits on it — it reports
@@ -1125,30 +1125,30 @@ fn is_interactive_captcha(html: &str) -> bool {
 }
 
 /// Smallest page the bypass wait accepts as the resolved one; less after a
-/// challenge reload is still the thin early page. Kept apart from
-/// `CHALLENGE_STUB_MAX_BYTES`, which tunes detection.
+/// challenge reload is still the thin early page.
 const RESOLVED_PAGE_MIN_BYTES: usize = 15_000;
 
 /// Anti-bot challenge/interstitial detector — a small "checking your browser /
 /// verify you're human" page a WAF serves before the real one, which typically
 /// self-reloads once its JS check passes.
 ///
-/// Two tiers, because some markers also appear on the real page the WAF is
-/// protecting (Cloudflare's passive `challenge-platform` beacon + embedded
-/// Turnstile widgets; Imperva rewriting pages to reference `_Incapsula_Resource`):
-///   - Interstitial-exclusive markers never appear on a passed page → a challenge
-///     at any body size.
-///   - Leaky markers + generic challenge phrases only count on a small stub; a
-///     real page is never that tiny.
+/// A marker counts only on a page with no content of its own. Every marker also reaches real
+/// pages: a widget guards a form, Imperva rewrites the pages it protects, and a page about WAFs
+/// quotes them all. A check holds nothing else, so what the page shows decides, not its size.
+fn challenge_vendor(html: &str, url: &str) -> Option<&'static str> {
+    marker_vendor(html).filter(|_| !has_content(html, url))
+}
+
+/// The vendor whose challenge marker `html` carries, `"unknown"` for a phrase that names none.
 ///
-/// Extend either list as new vendors appear.
-fn challenge_vendor(html: &str) -> Option<&'static str> {
+/// Extend the lists as vendors appear.
+fn marker_vendor(html: &str) -> Option<&'static str> {
     let lower = html.to_ascii_lowercase();
     let has = |m: &str| lower.contains(m);
     let any = |ms: &[&str]| ms.iter().any(|m| lower.contains(m));
 
     // AWS WAF: the envelope vars persist on a SOLVED page, so only the live
-    // proof-of-work loader proves the gate is still up. Size-independent.
+    // proof-of-work loader proves the gate is still up.
     if any(&["gokuprops", "awswafcookiedomainlist"])
         && any(&["token.awswaf.com", "awswafintegration", "checkforcerefresh"])
     {
@@ -1159,13 +1159,12 @@ fn challenge_vendor(html: &str) -> Option<&'static str> {
     // holding its own Continue control closed while it checks. Its wording is translated and
     // its element ids differ on every response, so it is known by its script: these three names
     // appear together in every capture of the gate and in no capture of a results page. None
-    // of them means anything alone — a `continueBtn` is on checkout pages everywhere. The gate
-    // is about 88 KB, so this is size-independent.
+    // of them means anything alone — a `continueBtn` is on checkout pages everywhere.
     if has("continuebtn") && has("delaymillis") && has("targeturl") {
         return Some("google");
     }
 
-    // Interstitial-exclusive: absent from real pages. Any size.
+    // Interstitial-exclusive: absent from the pages a WAF protects.
     const STRONG_MARKERS: &[(&str, &str)] = &[
         ("akamai", "sec-if-cpt-container"),
         ("akamai", "sec-cpt-if"),
@@ -1179,9 +1178,6 @@ fn challenge_vendor(html: &str) -> Option<&'static str> {
     ];
     if let Some((vendor, _)) = STRONG_MARKERS.iter().find(|(_, m)| lower.contains(m)) {
         return Some(vendor);
-    }
-    if html.len() >= CHALLENGE_STUB_MAX_BYTES {
-        return None;
     }
 
     // Akamai's sensor bundle loads on every Akamai-fronted page, so `akam/13`
@@ -1216,7 +1212,6 @@ fn challenge_vendor(html: &str) -> Option<&'static str> {
     }
 
     const WEAK_MARKERS: &[(&str, &str)] = &[
-        ("cloudflare", "cdn-cgi/challenge-platform"),
         ("cloudflare", "turnstile"),
         ("imperva", "_incapsula_resource"),
         ("imperva", "/_incapsula"),
@@ -1335,10 +1330,6 @@ async fn click_if_present(page: &chromiumoxide::Page, selector: &str) -> bool {
         Ok(element) => element.click().await.is_ok(),
         Err(_) => false,
     }
-}
-
-fn looks_like_challenge(html: &str) -> bool {
-    challenge_vendor(html).is_some()
 }
 
 /// Serialize the document, optionally reaching past `outerHTML`'s blind spots.

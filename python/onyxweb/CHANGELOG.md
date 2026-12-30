@@ -32,6 +32,11 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 - A navigation Chrome could not complete sometimes came back as Chrome's own error page, with
   status 0, instead of raising. A refused connection then raised nothing. The failure is now
   read from Chrome's answer to the navigation, so it always raises with its own kind.
+- A page with content of its own is no longer reported as an anti-bot challenge. Before, a page
+  that loaded Cloudflare's usual script came back as an unresolved challenge, with its full text
+  present. So did one that guarded a form with a captcha, or quoted a WAF's markup.
+- A captcha wall is reported as a challenge whatever its size in bytes. One that carried more
+  than 30 KB of script came back with `anti_bot=None`.
 - On full Chrome, an error status sent with no body sometimes failed as `cdp` with no status.
   It fails as `http_status`, with the origin's status.
 - A console line logged near the end of a fetch could be missing from its result. A fetch now

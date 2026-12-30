@@ -33,6 +33,17 @@ no such cache. Idle full Chrome is still about 470 MB with 4 tabs.
 
 Resetting a tab to a blank page between fetches did not help, so tab recycling was not built.
 
+### A challenge marker counts only on a page without content (2026-12-30)
+
+The rule before this one counted some markers at any size, and the rest under 30,720 bytes. Of
+286 real pages read on full Chrome, 13 came back as challenges. Most carried
+`cdn-cgi/challenge-platform`, which Cloudflare adds to ordinary pages. The others quoted a marker.
+A captcha wall of 62,189 bytes was missed, since its bytes were script.
+
+The page's own text and links now decide. The longest check read had 1,507 characters, and none
+had more than 3 links into its own site, but for ALTCHA's. Every real Cloudflare check read also
+carried `cf_chl_`, so `challenge-platform` is no marker any more.
+
 ### A pooled tab keeps its browser context (date not recorded)
 
 Recycling the context on every fetch was built and measured, then rejected. It cost 24 ms a
