@@ -324,7 +324,9 @@ LEAK_CASES = [
             name,
             earlier,
             engine,
-            marks=[NEEDS_SEAMS] if row.fails_undo or row.held_console else [],
+            marks=[NEEDS_SEAMS]
+            if row.fails_undo or row.held_console or row.stalled_driver
+            else [],
         )
         for name, row in LEAKS.items()
         for earlier in (("completes", "times_out") if row.times_out else ("completes",))
