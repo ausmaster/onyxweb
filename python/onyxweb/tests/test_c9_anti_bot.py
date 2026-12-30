@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from time import perf_counter
+from time import perf_counter, sleep
 from typing import Any
 
 import pytest
@@ -30,7 +30,8 @@ from werkzeug.wrappers import Request, Response
 CONTENT_MIN_CHARS = 2_000  # mirrors CONTENT_MIN_CHARS in src/dom.rs
 OWN_LINKS_MAX = 3  # mirrors OWN_LINKS_MAX in src/dom.rs
 CHALLENGE_MAX_WAIT_S = 20.0  # mirrors CHALLENGE_MAX_WAIT_MS in src/engine.rs
-AT_ONCE_S = 1.5  # a verdict given at once, inside the 2 s a wall is given to move
+WALL_S = 2.0  # mirrors WALL_PROBE_TIMEOUT in src/engine.rs
+AT_ONCE_S = 1.5  # a verdict given at once, inside the time a wall is given to move
 
 
 @dataclass(frozen=True)
@@ -574,34 +575,53 @@ def _plain_403() -> Site:
     return site
 
 
-def _challenge_then_real() -> Site:
-    """Serve an Akamai interstitial that sets `solved` and reloads into the real page.
+def _late_page() -> Iterator[str]:
+    """Serve a page that arrives thin, as a challenge's reload does, and stays so for 1.5 s.
 
-    The real page arrives thin, as a challenge's reload does, and stays so for 1.5 s. Then it
-    fills to 20 KB, between the resolved-page floor (15 KB) and the stub gate (30 KB). It grows
-    for 0.6 s more, longer than 1 poll, and only then says it is whole.
+    It then grows for 0.6 s, longer than 1 poll, and only then says it is whole.
     """
+    yield (
+        "<html><head><title>Real Page</title></head><body><div id='main'></div>"
+        "<script>setTimeout(function(){var m=document.getElementById('main');"
+        "m.textContent='x'.repeat(20000);var n=0;var t=setInterval(function(){"
+        "m.insertAdjacentHTML('beforeend','<p>row</p>');n+=1;if(n===6){"
+        "clearInterval(t);m.insertAdjacentHTML('beforeend','<p>'+'whole'+' page</p>');}"
+        "},100);},1500);</script></body></html>"
+    )
+
+
+def _slow_page() -> Iterator[str]:
+    """Serve a title at once, and the page under it later than a wall is given to move."""
+    yield "<html><head><title>Real Page</title></head><body>"
+    sleep(WALL_S + 1)
+    yield "<p>whole page</p></body></html>"
+
+
+def _small_page() -> Iterator[str]:
+    """Serve a page of 6 KB that has content of its own."""
+    yield f"<html><body>{'<p>help row</p>' * 400}<p>whole page</p></body></html>"
+
+
+def _bare_page() -> Iterator[str]:
+    """Serve a page that shows only a line."""
+    yield "<html><body><p>whole page</p></body></html>"
+
+
+def _challenge_then(real: Callable[[], Iterator[str]]) -> Site:
+    """Serve an Akamai interstitial that sets `solved` and reloads into the ``real`` page."""
     site = Site(handler=lambda _r: Response())
 
     def handler(request: Request) -> Response:
         cookie = request.headers.get("Cookie", "")
         site.cookies.append(cookie)
         if "solved=1" in cookie:
-            body = (
-                "<html><head><title>Real Page</title></head><body><div id='main'></div>"
-                "<script>setTimeout(function(){var m=document.getElementById('main');"
-                "m.textContent='x'.repeat(20000);var n=0;var t=setInterval(function(){"
-                "m.insertAdjacentHTML('beforeend','<p>row</p>');n+=1;if(n===6){"
-                "clearInterval(t);m.insertAdjacentHTML('beforeend','<p>'+'whole'+' page</p>');}"
-                "},100);},1500);</script></body></html>"
-            )
-        else:
-            body = (
-                '<html><body><div id="sec-if-cpt-container"></div>'
-                '<script>document.cookie="solved=1;path=/";'
-                "setTimeout(function(){location.reload();},800);</script></body></html>"
-            )
-        return Response(body, content_type="text/html")
+            return Response(real(), content_type="text/html")
+        return Response(
+            '<html><body><div id="sec-if-cpt-container"></div>'
+            '<script>document.cookie="solved=1;path=/";'
+            "setTimeout(function(){location.reload();},800);</script></body></html>",
+            content_type="text/html",
+        )
 
     site.handler = handler
     return site
@@ -757,7 +777,7 @@ SCENARIOS: dict[str, Scenario] = {
         requests=1,
     ),
     "captures_a_challenge_without_bypass": Scenario(
-        _challenge_then_real,
+        lambda: _challenge_then(_late_page),
         {},
         ({},),
         200,
@@ -766,13 +786,40 @@ SCENARIOS: dict[str, Scenario] = {
     ),
     # Waiting ends when the real page arrives, far short of the cap.
     "waits_out_a_challenge_with_bypass": Scenario(
-        _challenge_then_real,
+        lambda: _challenge_then(_late_page),
         {"bypass_anti_bot": True},
         ({"timeout_ms": 30_000},),
         200,
         "whole page",
         _challenge("akamai", resolved=True),
         max_s=CHALLENGE_MAX_WAIT_S / 2,
+    ),
+    "waits_for_a_page_still_arriving": Scenario(
+        lambda: _challenge_then(_slow_page),
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        200,
+        "whole page",
+        _challenge("akamai", resolved=True),
+        max_s=CHALLENGE_MAX_WAIT_S / 2,
+    ),
+    "ends_the_wait_at_a_small_page": Scenario(
+        lambda: _challenge_then(_small_page),
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        200,
+        "whole page",
+        _challenge("akamai", resolved=True),
+        max_s=WALL_S + 0.8,
+    ),
+    "ends_the_wait_at_a_bare_page": Scenario(
+        lambda: _challenge_then(_bare_page),
+        {"bypass_anti_bot": True},
+        ({"timeout_ms": 30_000},),
+        200,
+        "whole page",
+        _challenge("akamai", resolved=True),
+        max_s=CHALLENGE_MAX_WAIT_S / 4,
     ),
     # A waiting room that never reloads itself opens its control late. The heal waits for the
     # control, presses it once, and the caller gets the page it leads to.

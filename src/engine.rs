@@ -494,6 +494,7 @@ pub async fn capture_page(
                     let wait_start = Instant::now();
                     let mut last_len = probe.len();
                     let mut moved = false;
+                    let mut changed = Instant::now();
                     let mut pressed = false;
                     // The controls this challenge is holding closed, by position among the
                     // page's controls. Looked at before the wait, so a gate that opens its
@@ -505,10 +506,11 @@ pub async fn capture_page(
                     while waitable && Instant::now() < deadline {
                         tokio::time::sleep(Duration::from_millis(CHALLENGE_POLL_MS)).await;
                         probe = page.content().await.unwrap_or_default();
-                        if probe.len() != last_len {
-                            moved = true;
-                        }
                         let stable = probe.len() == last_len;
+                        if !stable {
+                            moved = true;
+                            changed = Instant::now();
+                        }
                         last_len = probe.len();
                         // A gate ignores a click until its own check has finished and it opens
                         // its control, so the control is watched on every poll and pressed
@@ -520,13 +522,14 @@ pub async fn capture_page(
                                 "[{url}] {vendor} challenge opened its control: pressed it"
                             );
                         }
-                        // Done once it's no longer a challenge AND the resolved
-                        // real page has stopped growing (two equal polls). The
-                        // challenge reload lands a thin early page (title only);
-                        // without the stability check we'd capture that.
+                        // Done once the challenge is gone and the page behind it is whole:
+                        // loaded, and the same on 2 polls. A challenge's reload can land a
+                        // thin early page (title only). So a page that shows no content must
+                        // also stay quiet as long as a wall is given to move.
                         if challenge_vendor(&probe, at).is_none()
                             && stable
-                            && probe.len() > RESOLVED_PAGE_MIN_BYTES
+                            && is_loaded(page).await
+                            && (has_content(&probe, at) || changed.elapsed() >= WALL_PROBE_TIMEOUT)
                         {
                             break;
                         }
@@ -1124,10 +1127,6 @@ fn is_interactive_captcha(html: &str) -> bool {
     widget && ask
 }
 
-/// Smallest page the bypass wait accepts as the resolved one; less after a
-/// challenge reload is still the thin early page.
-const RESOLVED_PAGE_MIN_BYTES: usize = 15_000;
-
 /// Anti-bot challenge/interstitial detector — a small "checking your browser /
 /// verify you're human" page a WAF serves before the real one, which typically
 /// self-reloads once its JS check passes.
@@ -1398,15 +1397,19 @@ async fn settle_replacement(page: &chromiumoxide::Page) {
     let deadline = Instant::now() + REPLACEMENT_SETTLE_MAX;
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(CHALLENGE_POLL_MS / 10)).await;
-        let state = page
-            .evaluate("document.readyState")
-            .await
-            .ok()
-            .and_then(|v| v.into_value::<String>().ok());
-        if state.as_deref() == Some("complete") {
+        if is_loaded(page).await {
             return;
         }
     }
+}
+
+/// Whether the tab's document has finished loading; `false` while 1 gives way to the next.
+async fn is_loaded(page: &chromiumoxide::Page) -> bool {
+    page.evaluate("document.readyState")
+        .await
+        .ok()
+        .and_then(|v| v.into_value::<String>().ok())
+        .is_some_and(|state| state == "complete")
 }
 
 /// Whether a read failed because the document it targeted was replaced under it: the page

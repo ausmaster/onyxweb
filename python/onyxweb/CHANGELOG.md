@@ -39,6 +39,8 @@ Releases before this file are listed under [GitHub tags](https://github.com/ausm
 - A page with content of its own is no longer reported as an anti-bot challenge. Before, a page
   that loaded Cloudflare's usual script came back as an unresolved challenge, with its full text
   present. So did one that guarded a form with a captcha, or quoted a WAF's markup.
+- With `bypass_anti_bot`, the wait for a challenge ends when the page behind it is whole. A
+  page under 15 KB waited the full 20 s, though it was ready long before.
 - A captcha wall is reported as a challenge whatever its size in bytes. One that carried more
   than 30 KB of script came back with `anti_bot=None`.
 - On full Chrome, an error status sent with no body sometimes failed as `cdp` with no status.
