@@ -67,6 +67,9 @@ PROC: Final[bool] = Path("/proc").is_dir()  # Chrome's processes are found by re
 URL: Final[str] = "data:text/html,x"
 CLOSE_BUDGET_S: Final[float] = 1.0  # a healthy close takes about 10 ms; generous for a loaded box
 CLOSE_TIMEOUT_S: Final[float] = 3.0  # mirrors CLOSE_TIMEOUT in src/client.rs
+# Full Chrome takes 0.15 s to exit, and over 1 s when 6 exit at once. A close that gave up on it
+# takes `CLOSE_TIMEOUT_S`, so any faster one is whole. A slow one still gives a warning.
+FULL_CLOSE_S: Final[float] = CLOSE_TIMEOUT_S
 # Off Linux a close is held to the documented bound, and a warning gives its time.
 SLOW_CLOSE_S: Final[float] = CLOSE_TIMEOUT_S + 1.0
 DEAD_CALL_S: Final[float] = 1.0  # a call on a dead Chrome fails at once, not at a timeout
@@ -243,6 +246,8 @@ def test_life(name: str, capfd: pytest.CaptureFixture[str]) -> None:
         budget = CLOSE_TIMEOUT_S + 1.0
     elif not PROC:
         budget = SLOW_CLOSE_S
+    elif life.engine == "full":
+        budget = FULL_CLOSE_S
     began = perf_counter()
     assert _end_within(budget, life, held, launched), f"the end was still running after {budget} s"
     if life.chrome != "frozen" and (took := perf_counter() - began) > CLOSE_BUDGET_S:
