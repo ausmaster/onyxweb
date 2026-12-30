@@ -237,6 +237,7 @@ class Leak:
     fails_undo: bool = False  # each earlier fetch's undo of its headers fails
     shot: bool = False  # each earlier call is a screenshot, with `earlier` as its kwargs
     held_console: bool = False  # the control's first console event reaches its listener late
+    stalled_driver: bool = False  # the control's blank page ends before its events are handed on
 
 
 LEAKS: dict[str, Leak] = {
@@ -284,6 +285,13 @@ LEAKS: dict[str, Leak] = {
         path="/elsewhere",
         times_out=False,
         held_console=True,
+    ),
+    "clients_script_handed_on_late": Leak(
+        ({},),
+        client={"scripts": {"on_new_document": ["console.error('CLIENT_' + 'SCRIPT')"]}},
+        path="/elsewhere",
+        times_out=False,
+        stalled_driver=True,
     ),
     "redirect_chain": Leak(({},), path="/redirect", times_out=False),
     "same_page_then_hash_only": Leak(
@@ -422,8 +430,14 @@ def test_leaks(  # noqa: PLR0913  # 3 fixtures, 3 parameters
                 assert seen != expected, "the earlier fetch showed nothing of its setting"
         if row.held_console:
             seam("_hold_next_console")()
+        if row.stalled_driver:
+            seam("_stall_driver")(on=True)
         cleared = cleared_navigations()
-        observed = _observe(client.fetch, server, control)
+        try:
+            observed = _observe(client.fetch, server, control)
+        finally:
+            if row.stalled_driver:
+                seam("_stall_driver")(on=False)
         assert (observed, cleared_navigations() - cleared) == (expected, 0)
 
 

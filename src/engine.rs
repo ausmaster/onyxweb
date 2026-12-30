@@ -1106,7 +1106,10 @@ pub static CLEARED_NAVIGATIONS: AtomicU64 = AtomicU64::new(0);
 /// The clearing waits within the fetch's own budget. A page still leaving answers once it has
 /// left. A tab that never clears runs that budget out, and is replaced.
 async fn leave_for_blank(page: &Page) -> Result<()> {
-    match tokio::time::timeout(BLANK_GRACE, page.goto("about:blank")).await {
+    let hop = page.goto("about:blank");
+    #[cfg(feature = "test-seams")]
+    let hop = crate::seams::stall_who_ends(hop);
+    match tokio::time::timeout(BLANK_GRACE, hop).await {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(e)) => Err(OnyxError::from(e)),
         Err(_) => {

@@ -4,7 +4,9 @@
 //! Each seam is process-global: it acts on every client in the process, so the suite that
 //! drives it runs its tests one at a time.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::task::{Context, Wake, Waker};
 use std::time::Duration;
 
 use pyo3::prelude::*;
@@ -37,6 +39,40 @@ pub const REQUEST: u8 = 1;
 pub const OUTCOME: u8 = 2;
 /// How late a late record is taken in: past a failed page's own `load`.
 const LATE: Duration = Duration::from_millis(300);
+
+/// Set to stall the task that drives Chrome's connection each time it ends a blank hop.
+static STALL_DRIVER: AtomicBool = AtomicBool::new(false);
+/// How long the driver stalls. It reads each batch this late too, so a blank page's console lines
+/// and its load come in 1 batch.
+const STALL: Duration = Duration::from_millis(20);
+
+/// Stall the driver before it reads a batch, while the seam asks.
+pub fn stall_driver() {
+    if STALL_DRIVER.load(Ordering::Relaxed) {
+        std::thread::sleep(STALL);
+    }
+}
+
+/// Wakes a task, then stalls the thread that woke it.
+struct StallingWaker(Waker);
+
+impl Wake for StallingWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.wake_by_ref();
+        stall_driver();
+    }
+}
+
+/// Run a hop whose end stalls the driver while the seam asks. The driver ends a hop before it
+/// hands on the events it read with that end, so the hop's caller runs with those still held.
+pub async fn stall_who_ends<F: Future>(hop: F) -> F::Output {
+    let mut hop = std::pin::pin!(hop);
+    std::future::poll_fn(|cx| {
+        let waker = Waker::from(Arc::new(StallingWaker(cx.waker().clone())));
+        hop.as_mut().poll(&mut Context::from_waker(&waker))
+    })
+    .await
+}
 
 /// Park a caller of a remade tab while the seam holds, so its tab is sent and never read. A
 /// parked caller waits until it is cancelled.
@@ -135,6 +171,13 @@ fn _late_records(record: &str) -> PyResult<()> {
     Ok(())
 }
 
+/// Stall every client's driver as it ends a blank hop, or let it run freely again.
+#[pyfunction]
+#[pyo3(signature = (*, on))]
+fn _stall_driver(on: bool) {
+    STALL_DRIVER.store(on, Ordering::Relaxed);
+}
+
 /// Add the seams to the extension module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_hold_handover, m)?)?;
@@ -142,5 +185,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_fail_next_undo, m)?)?;
     m.add_function(wrap_pyfunction!(_hold_next_console, m)?)?;
     m.add_function(wrap_pyfunction!(_late_records, m)?)?;
+    m.add_function(wrap_pyfunction!(_stall_driver, m)?)?;
     Ok(())
 }
