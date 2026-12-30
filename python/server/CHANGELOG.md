@@ -4,10 +4,16 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-29
+
 ### Security
 - A refused URL's message names the URL without its `user:pass@`. Before, a refusal repeated
   the password to the caller, in the HTTP body and the MCP tool's text. The log already left
   it out.
+
+### Changed
+- The `onyxweb` floor is 0.3.4. A page with content no longer comes back with an unresolved
+  `anti_bot` verdict, and Anubis and ALTCHA checks no longer come back without 1.
 
 ### Fixed
 - A refusal of an IPv4-mapped IPv6 address names it dotted, as `::ffff:127.0.0.1`, on every
@@ -201,7 +207,8 @@ All notable changes to onyxweb-server. The format follows [Keep a Changelog](htt
   Pages stay in memory for the session, and every tool caps its output. It runs no caller-supplied scripts and never fetches a private, loopback or link-local address. Everything a page wrote, its title and URL included, appears below the untrusted label.
 - `onyxweb_server.core.ServerCore`, the part every front-end shares: a guarded, stateless `fetch`, held pages, and a browser client per engine that is rebuilt after its Chrome dies. `ONYXWEB_SERVER_MAX_PAGES` (default 50) sets how many pages it holds.
 
-[Unreleased]: https://github.com/ausmaster/onyxweb/compare/server-v0.2.0...HEAD
+[Unreleased]: https://github.com/ausmaster/onyxweb/compare/server-v0.2.1...HEAD
+[0.2.1]: https://github.com/ausmaster/onyxweb/compare/server-v0.2.0...server-v0.2.1
 [0.2.0]: https://github.com/ausmaster/onyxweb/compare/server-v0.1.3...server-v0.2.0
 [0.1.3]: https://github.com/ausmaster/onyxweb/compare/server-v0.1.2...server-v0.1.3
 [0.1.2]: https://github.com/ausmaster/onyxweb/compare/server-v0.1.1...server-v0.1.2
